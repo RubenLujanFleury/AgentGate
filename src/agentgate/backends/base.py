@@ -1,20 +1,20 @@
 """The Backend protocol: the one interface every model provider adapter implements.
 
 Per gateway-plan.md section 6B, backends may import httpx, provider SDKs, and this
-protocol. They must not import gateway or routing.
+protocol. They must not import api, gateway, or routing.
 """
 
 from typing import Protocol
 
-from agentgate.api.schemas import ChatRequest, ChatResponse
+from agentgate.core.types import Request, Response
 
 
 class Backend(Protocol):
     """A model provider that can complete a non-streaming chat request.
 
     Contract:
-    - `complete` takes a validated ChatRequest and returns a ChatResponse in the
-      OpenAI shape, whatever format the upstream provider uses.
+    - `complete` takes a core Request and returns a core Response, whatever
+      format the upstream provider uses.
     - `complete` does not retry, time out, or fall back. Those belong to
       resilience/ and routing/ (Weeks 4 and 9).
     - ASSUMED: `complete` is a coroutine, because the gateway runs on asyncio
@@ -25,13 +25,10 @@ class Backend(Protocol):
     body escapes the adapter.
 
     Tests: none. A protocol has no behavior to fail red. Its contract is tested
-    through backends/fake.py (next component).
+    through backends/fake.py and the adapter tests.
 
     Learn: typing.Protocol (structural typing); async def and asyncio tasks.
     """
 
-    async def complete(self, request: ChatRequest) -> ChatResponse:
+    async def complete(self, request: Request) -> Response:
         raise NotImplementedError
-
-
-        

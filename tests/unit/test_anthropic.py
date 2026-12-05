@@ -1,13 +1,13 @@
 """Specs for the Anthropic adapter. Run: uv run pytest tests/unit/test_anthropic.py -q
 
-The HTTP layer is replaced with httpx2.MockTransport. No network calls happen.
+The HTTP layer is replaced with httpx.MockTransport. No network calls happen.
 """
 
 import asyncio
 import json
 from collections.abc import Callable
 
-import httpx2
+import httpx
 import pytest
 
 from agentgate.api.schemas import ChatRequest, ChatResponse, Message
@@ -29,8 +29,8 @@ def _reply(text: str = "hello") -> dict[str, object]:
     }
 
 
-def _backend(handler: Callable[[httpx2.Request], httpx2.Response]) -> AnthropicBackend:
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+def _backend(handler: Callable[[httpx.Request], httpx.Response]) -> AnthropicBackend:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return AnthropicBackend(api_key=API_KEY, client=client)
 
 
@@ -39,8 +39,8 @@ def _request(*messages: Message, max_tokens: int | None = None) -> ChatRequest:
 
 
 def test_complete_returns_text_and_usage() -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json=_reply("hello"))
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_reply("hello"))
 
     backend = _backend(handler)
     result = asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
@@ -53,9 +53,9 @@ def test_complete_returns_text_and_usage() -> None:
 def test_system_message_moves_to_top_level_field() -> None:
     sent: dict[str, object] = {}
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         sent.update(json.loads(request.content))
-        return httpx2.Response(200, json=_reply())
+        return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
     asyncio.run(
@@ -74,9 +74,9 @@ def test_system_message_moves_to_top_level_field() -> None:
 def test_missing_max_tokens_sends_default() -> None:
     sent: dict[str, object] = {}
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         sent.update(json.loads(request.content))
-        return httpx2.Response(200, json=_reply())
+        return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
     asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
@@ -85,8 +85,8 @@ def test_missing_max_tokens_sends_default() -> None:
 
 
 def test_non_2xx_becomes_backend_error_without_leaking_details() -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(500, text=f"upstream said {API_KEY}")
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=f"upstream said {API_KEY}")
 
     backend = _backend(handler)
 
@@ -99,8 +99,8 @@ def test_non_2xx_becomes_backend_error_without_leaking_details() -> None:
 
 
 def test_timeout_becomes_backend_error() -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        raise httpx2.TimeoutException("timed out")
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("timed out")
 
     backend = _backend(handler)
 
@@ -109,8 +109,8 @@ def test_timeout_becomes_backend_error() -> None:
 
 
 def test_malformed_reply_becomes_backend_error() -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json={"unexpected": True})
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"unexpected": True})
 
     backend = _backend(handler)
 
@@ -119,11 +119,11 @@ def test_malformed_reply_becomes_backend_error() -> None:
 
 
 def test_tool_role_is_rejected_before_any_call() -> None:
-    calls: list[httpx2.Request] = []
+    calls: list[httpx.Request] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        return httpx2.Response(200, json=_reply())
+        return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
 

@@ -1,85 +1,129 @@
-"""Anthropic Messages API adapter. Implements the Backend protocol (backends/base.py).
+"""Anthropic Messages API adapter."""
 
-Per gateway-plan.md section 6B, this module may import httpx2 and the Backend
-protocol. It must not import gateway or routing. Per agentgate-weekly.md Week 4
-and REPO-STRUCTURE.md, the adapter file is anthropic.py; it is built now because
-Claude is the first backend the product needs (Week 2 build list says hosted.py,
-which this replaces).
-"""
+import time
 
-import httpx2
+import httpx
 
-from agentgate.api.schemas import ChatRequest, ChatResponse
-from agentgate.backends.errors import BackendError  # noqa: F401  # remove noqa once complete() raises it
+from agentgate.api.schemas import ChatRequest, ChatResponse, Choice, Message, Usage
+from agentgate.backends.errors import BackendError
+
+# If calls start failing after this bump, fall back to "2023-06-01" and check the migration notes.
+_API_VERSION = "2026-10-21"
+_FINISH_REASONS = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
 
 
 class AnthropicBackend:
-    """Calls the Anthropic Messages API and returns an OpenAI-shaped ChatResponse.
-
-    Contract:
-    - `complete` sends one non-streaming POST to `{base_url}/v1/messages`.
-    - Request mapping: messages with role "system" move to the top-level
-      `system` field. The remaining messages are sent in order. `max_tokens` is
-      required upstream, so when the request has none, `default_max_tokens` is
-      sent. ASSUMED: default_max_tokens is 1024 unless the caller sets it.
-    - Auth: the key goes in the `x-api-key` header, with the `anthropic-version`
-      header set. The key is never logged or placed in an exception message.
-    - Response mapping: text blocks of the reply are joined into one assistant
-      message. `usage` maps input_tokens to prompt_tokens, output_tokens to
-      completion_tokens, and their sum to total_tokens. ASSUMED: stop_reason
-      maps end_turn to "stop" and max_tokens to "length", the OpenAI names.
-    - No retries, no fallback. Those belong to resilience/ (Week 9).
-
-    Failure modes (all raised as BackendError, with fixed message text):
-    - Non-2xx HTTP status: BackendError with status_code set. The provider's
-      body is not included in the message.
-    - Timeout or connection failure (httpx2.TransportError, including timeouts):
-      BackendError with status_code None.
-    - Reply missing the expected fields, or not JSON: BackendError with
-      status_code None.
-    - Request contains role "tool": ASSUMED to be out of scope until Week 5, so
-      it raises ValueError before any network call.
-
-    Tests: tests/unit/test_anthropic.py mocks the HTTP layer with
-    httpx2.MockTransport, which is the only way unit tests reach this adapter.
-
-    Learn: httpx2.AsyncClient and dependency injection of the client; the
-    Anthropic Messages API request and response shape.
-    """
+    """Calls the Anthropic Messages API and returns an OpenAI-shaped ChatResponse."""
 
     def __init__(
         self,
         api_key: str,
         base_url: str = "https://api.anthropic.com",
-        client: httpx2.AsyncClient | None = None,
+        client: httpx.AsyncClient | None = None,
         timeout_seconds: float = 30.0,
         default_max_tokens: int = 1024,
     ) -> None:
-        raise NotImplementedError
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._client = client or httpx.AsyncClient()
+        self._timeout_seconds = timeout_seconds
+        self._default_max_tokens = default_max_tokens
 
     async def complete(self, request: ChatRequest) -> ChatResponse:
-        raise NotImplementedError
+        """Send one non-streaming request. Raises BackendError on any upstream failure."""
+        payload = _to_messages_payload(request, self._default_max_tokens)
+        headers = {"x-api-key": self._api_key, "anthropic-version": _API_VERSION}
+        try:
+            response = await self._client.post(
+                f"{self._base_url}/v1/messages",
+                json=payload,
+                headers=headers,
+                timeout=self._timeout_seconds,
+            )
+        except httpx.TransportError:
+            raise BackendError("Upstream request failed or timed out") from None
+
+        if not 200 <= response.status_code < 300:
+            raise BackendError(
+                "Upstream returned an error status", status_code=response.status_code
+            )
+
+        try:
+            reply = response.json()
+        except ValueError:
+            raise BackendError("Upstream reply was not JSON") from None
+        if not isinstance(reply, dict):
+            raise BackendError("Upstream reply was not an object")
+        return _from_messages_reply(reply, request.model)
 
 
 def _to_messages_payload(request: ChatRequest, default_max_tokens: int) -> dict[str, object]:
-    """Build the Messages API JSON body from a ChatRequest.
+    """Build the Messages API JSON body. Rejects role "tool" with ValueError."""
+    if any(m.role == "tool" for m in request.messages):
+        raise ValueError("role 'tool' is not supported until Week 5")
 
-    Contract: returns a dict with `model`, `max_tokens`, `messages`, and,
-    when there are system messages, `system`. Temperature is passed through
-    when set. Raises ValueError on role "tool" (see AnthropicBackend).
-
-    Learn: the Messages API top-level `system` field versus OpenAI's system role.
-    """
-    raise NotImplementedError
+    system = [m.content for m in request.messages if m.role == "system"]
+    messages = [
+        {"role": m.role, "content": m.content} for m in request.messages if m.role != "system"
+    ]
+    payload: dict[str, object] = {
+        "model": request.model,
+        "max_tokens": request.max_tokens if request.max_tokens is not None else default_max_tokens,
+        "messages": messages,
+    }
+    if system:
+        payload["system"] = "\n\n".join(system)
+    if request.temperature is not None:
+        payload["temperature"] = request.temperature
+    return payload
 
 
 def _from_messages_reply(reply: dict[str, object], model: str) -> ChatResponse:
-    """Map a Messages API reply to a ChatResponse.
+    """Map a Messages API reply to a ChatResponse. Raises BackendError on bad shape."""
+    content = reply.get("content")
+    usage = reply.get("usage")
+    reply_id = reply.get("id")
+    if (
+        not isinstance(content, list)
+        or not isinstance(usage, dict)
+        or not isinstance(reply_id, str)
+    ):
+        raise BackendError("Upstream reply was missing expected fields")
 
-    Contract: joins text blocks, maps usage and stop_reason as in
-    AnthropicBackend. Raises BackendError(status_code=None) when `content` or
-    `usage` is missing or has the wrong type.
+    prompt = usage.get("input_tokens")
+    completion = usage.get("output_tokens")
+    if (
+        not isinstance(prompt, int)
+        or not isinstance(completion, int)
+        or prompt < 0
+        or completion < 0
+    ):
+        raise BackendError("Upstream reply had invalid usage")
 
-    Learn: content blocks as a list of typed dicts.
-    """
-    raise NotImplementedError
+    text = "".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    )
+    stop = reply.get("stop_reason")
+    finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
+
+    return ChatResponse(
+        id=reply_id,
+        created=int(time.time()),
+        model=model,
+        choices=[
+            Choice(
+                index=0,
+                message=Message(role="assistant", content=text),
+                finish_reason=finish_reason,
+            )
+        ],
+        usage=Usage(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=prompt + completion,
+        ),
+    )

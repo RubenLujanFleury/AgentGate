@@ -8,21 +8,25 @@ import asyncio
 
 import pytest
 
-from agentgate.api.schemas import ChatRequest, ChatResponse, Choice, Message, Usage
 from agentgate.backends.base import Backend
 from agentgate.backends.fake import FakeBackend
+from agentgate.core.types import Message, Request, Response, TextPart, Usage
 
-REQUEST = ChatRequest(model="m", messages=[Message(role="user", content="hi")])
+REQUEST = Request(model="m", messages=[Message(role="user", parts=[TextPart(text="hi")])])
 
 
-def _response(text: str) -> ChatResponse:
-    return ChatResponse(
-        id="chatcmpl-test",
-        created=0,
+def _response(text: str) -> Response:
+    return Response(
+        id="msg-test",
         model="m",
-        choices=[Choice(index=0, message=Message(role="assistant", content=text))],
-        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        created=0,
+        message=Message(role="assistant", parts=[TextPart(text=text)]),
+        usage=Usage(prompt_tokens=1, completion_tokens=1),
     )
+
+
+def _text(response: Response) -> str:
+    return "".join(p.text for p in response.message.parts if isinstance(p, TextPart))
 
 
 def test_complete_returns_scripted_response() -> None:
@@ -30,7 +34,7 @@ def test_complete_returns_scripted_response() -> None:
 
     result = asyncio.run(backend.complete(REQUEST))
 
-    assert result.choices[0].message.content == "hello"
+    assert _text(result) == "hello"
 
 
 def test_complete_returns_responses_in_script_order() -> None:
@@ -39,8 +43,8 @@ def test_complete_returns_responses_in_script_order() -> None:
     first = asyncio.run(backend.complete(REQUEST))
     second = asyncio.run(backend.complete(REQUEST))
 
-    assert first.choices[0].message.content == "first"
-    assert second.choices[0].message.content == "second"
+    assert _text(first) == "first"
+    assert _text(second) == "second"
 
 
 def test_empty_script_is_rejected() -> None:
@@ -61,4 +65,4 @@ def test_fake_satisfies_backend_protocol() -> None:
 
     result = asyncio.run(backend.complete(REQUEST))
 
-    assert result.choices[0].message.content == "hi"
+    assert _text(result) == "hi"

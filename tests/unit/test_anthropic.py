@@ -10,9 +10,9 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from agentgate.api.schemas import ChatRequest, ChatResponse, Message
 from agentgate.backends.anthropic import AnthropicBackend
 from agentgate.core.errors import BackendError
+from agentgate.core.types import Message, Request, Response, TextPart, ToolCallPart
 
 API_KEY = "sk-test-secret-key"
 
@@ -34,8 +34,12 @@ def _backend(handler: Callable[[httpx.Request], httpx.Response]) -> AnthropicBac
     return AnthropicBackend(api_key=API_KEY, client=client)
 
 
-def _request(*messages: Message, max_tokens: int | None = None) -> ChatRequest:
-    return ChatRequest(model="claude-test", messages=list(messages), max_tokens=max_tokens)
+def _user(text: str) -> Message:
+    return Message(role="user", parts=[TextPart(text=text)])
+
+
+def _request(*messages: Message, max_tokens: int | None = None) -> Request:
+    return Request(model="claude-test", messages=list(messages), max_tokens=max_tokens)
 
 
 def test_complete_returns_text_and_usage() -> None:
@@ -43,11 +47,12 @@ def test_complete_returns_text_and_usage() -> None:
         return httpx.Response(200, json=_reply("hello"))
 
     backend = _backend(handler)
-    result = asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
+    result = asyncio.run(backend.complete(_request(_user("hi"))))
 
-    assert isinstance(result, ChatResponse)
-    assert result.choices[0].message.content == "hello"
-    assert result.usage.total_tokens == 5
+    assert isinstance(result, Response)
+    assert result.message.parts == [TextPart(text="hello")]
+    assert result.usage.prompt_tokens == 3
+    assert result.usage.completion_tokens == 2
 
 
 def test_system_message_moves_to_top_level_field() -> None:
@@ -61,8 +66,8 @@ def test_system_message_moves_to_top_level_field() -> None:
     asyncio.run(
         backend.complete(
             _request(
-                Message(role="system", content="be brief"),
-                Message(role="user", content="hi"),
+                Message(role="system", parts=[TextPart(text="be brief")]),
+                _user("hi"),
             )
         )
     )
@@ -79,9 +84,23 @@ def test_missing_max_tokens_sends_default() -> None:
         return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
-    asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
+    asyncio.run(backend.complete(_request(_user("hi"))))
 
     assert sent["max_tokens"] == 1024
+
+
+def test_stop_sequences_are_sent() -> None:
+    sent: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=_reply())
+
+    backend = _backend(handler)
+    request = Request(model="claude-test", messages=[_user("hi")], stop=["END"])
+    asyncio.run(backend.complete(request))
+
+    assert sent["stop_sequences"] == ["END"]
 
 
 def test_non_2xx_becomes_backend_error_without_leaking_details() -> None:
@@ -91,7 +110,7 @@ def test_non_2xx_becomes_backend_error_without_leaking_details() -> None:
     backend = _backend(handler)
 
     with pytest.raises(BackendError) as excinfo:
-        asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
+        asyncio.run(backend.complete(_request(_user("hi"))))
 
     assert excinfo.value.status_code == 500
     assert API_KEY not in str(excinfo.value)
@@ -105,7 +124,7 @@ def test_timeout_becomes_backend_error() -> None:
     backend = _backend(handler)
 
     with pytest.raises(BackendError):
-        asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
+        asyncio.run(backend.complete(_request(_user("hi"))))
 
 
 def test_malformed_reply_becomes_backend_error() -> None:
@@ -115,10 +134,10 @@ def test_malformed_reply_becomes_backend_error() -> None:
     backend = _backend(handler)
 
     with pytest.raises(BackendError):
-        asyncio.run(backend.complete(_request(Message(role="user", content="hi"))))
+        asyncio.run(backend.complete(_request(_user("hi"))))
 
 
-def test_tool_role_is_rejected_before_any_call() -> None:
+def test_tool_parts_are_rejected_before_any_call() -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -126,7 +145,11 @@ def test_tool_role_is_rejected_before_any_call() -> None:
         return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
+    tool_call = Message(
+        role="assistant",
+        parts=[ToolCallPart(id="call_1", name="get_weather", arguments={"city": "Ottawa"})],
+    )
 
     with pytest.raises(ValueError):
-        asyncio.run(backend.complete(_request(Message(role="tool", content="x"))))
+        asyncio.run(backend.complete(_request(tool_call)))
     assert calls == []

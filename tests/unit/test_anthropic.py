@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from agentgate.backends.anthropic import AnthropicBackend
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, RequestRejected
 from agentgate.core.types import Message, Request, Response, TextPart, ToolCallPart
 
 API_KEY = "sk-test-secret-key"
@@ -117,6 +117,31 @@ def test_non_2xx_becomes_backend_error_without_leaking_details() -> None:
     assert "upstream said" not in str(excinfo.value)
 
 
+def test_upstream_error_detail_is_logged_but_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "Your credit balance is too low",
+                },
+            },
+        )
+
+    backend = _backend(handler)
+
+    with caplog.at_level("WARNING", logger="agentgate.backends.anthropic"):
+        with pytest.raises(BackendError) as excinfo:
+            asyncio.run(backend.complete(_request(_user("hi"))))
+
+    assert "invalid_request_error" in caplog.text
+    assert "credit balance is too low" in caplog.text
+    assert "credit balance" not in str(excinfo.value)
+    assert API_KEY not in caplog.text
+
+
 def test_timeout_becomes_backend_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.TimeoutException("timed out")
@@ -150,6 +175,6 @@ def test_tool_parts_are_rejected_before_any_call() -> None:
         parts=[ToolCallPart(id="call_1", name="get_weather", arguments={"city": "Ottawa"})],
     )
 
-    with pytest.raises(ValueError):
+    with pytest.raises(RequestRejected):
         asyncio.run(backend.complete(_request(tool_call)))
     assert calls == []

@@ -1,12 +1,15 @@
 """Anthropic Messages API adapter."""
 
+import logging
 import time
 from typing import Literal
 
 import httpx
 
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, RequestRejected
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
+
+logger = logging.getLogger("agentgate.backends.anthropic")
 
 # If calls start failing after this bump, fall back to "2023-06-01" and check the migration notes.
 _API_VERSION = "2026-10-21"
@@ -50,6 +53,7 @@ class AnthropicBackend:
             raise BackendError("Upstream request failed or timed out") from None
 
         if not 200 <= response.status_code < 300:
+            _log_upstream_error(response)
             raise BackendError(
                 "Upstream returned an error status", status_code=response.status_code
             )
@@ -63,8 +67,18 @@ class AnthropicBackend:
         return _from_messages_reply(reply, request.model)
 
 
+def _log_upstream_error(response: httpx.Response) -> None:
+    """Log Anthropic's error type and message for operators. Never logs the request or the key."""
+    try:
+        error = response.json()["error"]
+        detail = f"{error['type']}: {error['message']}"
+    except (ValueError, KeyError, TypeError):
+        detail = "no parsable error body"
+    logger.warning("upstream status=%s %s", response.status_code, detail[:300])
+
+
 def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str, object]:
-    """Build the Messages API JSON body. Raises ValueError for parts not supported yet."""
+    """Build the Messages API JSON body. Raises RequestRejected for parts not supported yet."""
     system: list[str] = []
     messages: list[dict[str, object]] = []
     for message in request.messages:
@@ -91,7 +105,7 @@ def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str,
 def _text_of(message: Message) -> str:
     """Return the text of a message. Tool calls and tool results are not supported yet."""
     if message.role == "tool" or any(not isinstance(part, TextPart) for part in message.parts):
-        raise ValueError("tool calls and tool results are not supported yet")
+        raise RequestRejected("messages", "tool calls and tool results are not supported yet")
     return "".join(part.text for part in message.parts if isinstance(part, TextPart))
 
 

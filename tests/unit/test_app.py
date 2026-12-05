@@ -11,7 +11,10 @@ SETTINGS = Settings(commit_hash="abc1234", database_url="postgresql://unused")
 def test_health_returns_200() -> None:
     client = TestClient(create_app(SETTINGS))
 
-    assert client.get("/health").status_code == 200
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
 
 
 def test_version_returns_commit_hash() -> None:

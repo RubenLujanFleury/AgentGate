@@ -5,7 +5,7 @@ import time
 import httpx
 
 from agentgate.api.schemas import ChatRequest, ChatResponse, Choice, Message, Usage
-from agentgate.backends.errors import BackendError
+from agentgate.core.errors import BackendError
 
 # If calls start failing after this bump, fall back to "2023-06-01" and check the migration notes.
 _API_VERSION = "2026-10-21"

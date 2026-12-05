@@ -12,7 +12,7 @@ import pytest
 
 from agentgate.api.schemas import ChatRequest, ChatResponse, Message
 from agentgate.backends.anthropic import AnthropicBackend
-from agentgate.backends.errors import BackendError
+from agentgate.core.errors import BackendError
 
 API_KEY = "sk-test-secret-key"
 

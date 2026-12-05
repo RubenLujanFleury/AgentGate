@@ -21,7 +21,7 @@ class Backend(Protocol):
       and Week 3 cancels upstream work by cancelling the task.
 
     Failure modes: upstream failures are raised as BackendError
-    (backends/errors.py, next component). No raw provider exception or response
+    (core/errors.py). No raw provider exception or response
     body escapes the adapter.
 
     Tests: none. A protocol has no behavior to fail red. Its contract is tested

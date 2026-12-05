@@ -12,7 +12,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     Contract:
     - Takes settings as an argument. Does not read the environment or globals.
-    - GET /health returns 200 while the process is up, with body {"message": "200"}.
+    - GET /health returns 200 while the process is up, with body {"status": "ok"}.
     - GET /version returns 200 with body {"message": settings.commit_hash}.
 
     Failure modes: none defined yet.
@@ -24,7 +24,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str,str]:
-      return {"message": "200"}
+      return {"status": "ok"}
 
     @app.get("/version")
     def version() -> dict[str,str]:

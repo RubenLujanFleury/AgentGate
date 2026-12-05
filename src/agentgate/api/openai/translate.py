@@ -13,6 +13,7 @@ from agentgate.api.openai.schemas import (
     Usage,
 )
 from agentgate.api.openai.schemas import Message as WireMessage
+from agentgate.core.errors import RequestRejected
 from agentgate.core.types import (
     Message,
     Part,
@@ -22,14 +23,6 @@ from agentgate.core.types import (
     ToolCallPart,
     ToolResultPart,
 )
-
-
-class RequestRejected(Exception):
-    """A request this gateway does not support. `field` is the name the client sent."""
-
-    def __init__(self, field: str, message: str) -> None:
-        super().__init__(message)
-        self.field = field
 
 
 def to_core_request(request: ChatRequest) -> Request:

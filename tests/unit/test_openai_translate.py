@@ -7,7 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 from agentgate.api.openai.schemas import ChatRequest
-from agentgate.api.openai.translate import RequestRejected, to_core_request, to_wire_response
+from agentgate.api.openai.translate import to_core_request, to_wire_response
+from agentgate.core.errors import RequestRejected
 from agentgate.core.types import (
     Message,
     Response,

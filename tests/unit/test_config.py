@@ -4,30 +4,32 @@ import pytest
 
 from agentgate.config import Settings, load_settings
 
+ENV = {
+    "AGENTGATE_COMMIT_HASH": "abc1234",
+    "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
+    "ANTHROPIC_API_KEY": "sk-ant-test",
+}
+
 
 def test_builds_settings_from_environment() -> None:
-    env = {
-        "AGENTGATE_COMMIT_HASH": "abc1234",
-        "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
-    }
-
-    settings = load_settings(env)
+    settings = load_settings(ENV)
 
     assert settings == Settings(
         commit_hash="abc1234",
         database_url="postgresql://user:pass@localhost:5432/agentgate",
+        anthropic_api_key="sk-ant-test",
     )
 
 
-def test_missing_database_url_raises_and_names_the_variable() -> None:
-    env = {"AGENTGATE_COMMIT_HASH": "abc1234"}
+def test_repr_does_not_show_the_anthropic_key() -> None:
+    settings = load_settings(ENV)
 
-    with pytest.raises(ValueError, match="DATABASE_URL"):
-        load_settings(env)
+    assert "sk-ant-test" not in repr(settings)
 
 
-def test_missing_commit_hash_raises_and_names_the_variable() -> None:
-    env = {"DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate"}
+@pytest.mark.parametrize("missing", ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "ANTHROPIC_API_KEY"])
+def test_missing_variable_raises_and_names_it(missing: str) -> None:
+    env = {name: value for name, value in ENV.items() if name != missing}
 
-    with pytest.raises(ValueError, match="AGENTGATE_COMMIT_HASH"):
+    with pytest.raises(ValueError, match=missing):
         load_settings(env)

@@ -4,12 +4,24 @@ from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
 from agentgate.config import Settings
+from agentgate.core.types import Request, Response
 
-SETTINGS = Settings(commit_hash="abc1234", database_url="postgresql://unused")
+SETTINGS = Settings(
+    commit_hash="abc1234",
+    database_url="postgresql://unused",
+    anthropic_api_key="sk-ant-unused",
+)
+
+
+class _UnusedBackend:
+    """Health and version never call the backend."""
+
+    async def complete(self, request: Request) -> Response:
+        raise RuntimeError("the health and version tests should not reach the backend")
 
 
 def test_health_returns_200() -> None:
-    client = TestClient(create_app(SETTINGS))
+    client = TestClient(create_app(SETTINGS, _UnusedBackend()))
 
     response = client.get("/health")
 
@@ -18,7 +30,7 @@ def test_health_returns_200() -> None:
 
 
 def test_version_returns_commit_hash() -> None:
-    client = TestClient(create_app(SETTINGS))
+    client = TestClient(create_app(SETTINGS, _UnusedBackend()))
 
     response = client.get("/version")
 

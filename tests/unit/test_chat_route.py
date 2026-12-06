@@ -14,8 +14,13 @@ from agentgate.core.errors import BackendError
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 
 MODEL = "claude-haiku-5-5"
+GATEWAY_KEY = "gw-test-key"
+AUTH = {"Authorization": f"Bearer {GATEWAY_KEY}"}
 SETTINGS = Settings(
-    commit_hash="abc1234", database_url="postgresql://unused", anthropic_api_key="k"
+    commit_hash="abc1234",
+    database_url="postgresql://unused",
+    anthropic_api_key="k",
+    gateway_api_key=GATEWAY_KEY,
 )
 BODY: dict[str, Any] = {"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}
 
@@ -44,7 +49,7 @@ class _RecordingBackend:
 
 
 def _client(backend: _RecordingBackend) -> TestClient:
-    return TestClient(create_app(SETTINGS, backend, served_models=(MODEL,)))
+    return TestClient(create_app(SETTINGS, backend, served_models=(MODEL,)), headers=AUTH)
 
 
 def test_chat_returns_an_openai_shaped_reply_and_sends_core_request() -> None:

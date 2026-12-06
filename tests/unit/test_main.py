@@ -15,6 +15,7 @@ def test_main_serves_the_app_on_all_interfaces_port_8000(
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/agentgate")
     monkeypatch.setenv("AGENTGATE_COMMIT_HASH", "abc1234")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("GATEWAY_API_KEY", "gw-test")
     calls: list[tuple[Any, dict[str, Any]]] = []
 
     def fake_run(app: Any, **kwargs: Any) -> None:

@@ -10,6 +10,7 @@ SETTINGS = Settings(
     commit_hash="abc1234",
     database_url="postgresql://unused",
     anthropic_api_key="sk-ant-unused",
+    gateway_api_key="gw-unused",
 )
 
 

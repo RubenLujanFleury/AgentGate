@@ -20,6 +20,11 @@ def _envelope(status: int, message: str, error_type: str, code: str | None) -> J
     return JSONResponse(body, status_code=status)
 
 
+def backend_status(exc: BackendError) -> int:
+    """Pass a real 4xx/5xx from upstream through (e.g. 429 so SDKs back off); otherwise 502."""
+    return exc.status_code if exc.status_code and exc.status_code >= 400 else 502
+
+
 def install_openai_error_handlers(app: FastAPI) -> None:
     """Map the gateway's failures to OpenAI-shaped error responses."""
 
@@ -50,6 +55,4 @@ def install_openai_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(BackendError)
     async def _backend(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, BackendError)
-        # Pass through a real 4xx/5xx from upstream (e.g. 429 so SDKs back off); otherwise 502.
-        status = exc.status_code if exc.status_code and exc.status_code >= 400 else 502
-        return _envelope(status, str(exc), "api_error", None)
+        return _envelope(backend_status(exc), str(exc), "api_error", None)

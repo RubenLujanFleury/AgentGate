@@ -6,13 +6,22 @@ The HTTP layer is replaced with httpx.MockTransport. No network calls happen.
 import asyncio
 import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
 
 from agentgate.backends.anthropic import AnthropicBackend
-from agentgate.core.errors import BackendError, RequestRejected
-from agentgate.core.types import Message, Request, Response, TextPart, ToolCallPart
+from agentgate.core.errors import BackendError
+from agentgate.core.types import (
+    Message,
+    Request,
+    Response,
+    TextPart,
+    ToolCallPart,
+    ToolDefinition,
+    ToolResultPart,
+)
 
 API_KEY = "sk-test-secret-key"
 
@@ -162,19 +171,84 @@ def test_malformed_reply_becomes_backend_error() -> None:
         asyncio.run(backend.complete(_request(_user("hi"))))
 
 
-def test_tool_parts_are_rejected_before_any_call() -> None:
-    calls: list[httpx.Request] = []
+def test_tools_and_tool_history_are_sent_as_anthropic_blocks() -> None:
+    sent: list[Any] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
+        sent.append(json.loads(request.content))
         return httpx.Response(200, json=_reply())
 
     backend = _backend(handler)
-    tool_call = Message(
-        role="assistant",
-        parts=[ToolCallPart(id="call_1", name="get_weather", arguments={"city": "Ottawa"})],
+    request = Request(
+        model="claude-test",
+        tools=[
+            ToolDefinition(
+                name="get_weather",
+                description="Weather for a city",
+                parameters={"type": "object", "properties": {"city": {"type": "string"}}},
+            )
+        ],
+        messages=[
+            _user("Weather in Ottawa?"),
+            Message(
+                role="assistant",
+                parts=[
+                    ToolCallPart(id="toolu_1", name="get_weather", arguments={"city": "Ottawa"})
+                ],
+            ),
+            Message(role="tool", parts=[ToolResultPart(tool_call_id="toolu_1", content="18C")]),
+        ],
     )
 
-    with pytest.raises(RequestRejected):
-        asyncio.run(backend.complete(_request(tool_call)))
-    assert calls == []
+    asyncio.run(backend.complete(request))
+
+    body = sent[0]
+    assert body["tools"] == [
+        {
+            "name": "get_weather",
+            "description": "Weather for a city",
+            "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+        }
+    ]
+    messages = body["messages"]
+    assert messages[1] == {
+        "role": "assistant",
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "get_weather",
+                "input": {"city": "Ottawa"},
+            }
+        ],
+    }
+    assert messages[2] == {
+        "role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "18C"}],
+    }
+
+
+def test_tool_use_reply_becomes_a_tool_call_with_finish_reason() -> None:
+    reply = {
+        "id": "msg_2",
+        "content": [
+            {"type": "text", "text": ""},
+            {
+                "type": "tool_use",
+                "id": "toolu_9",
+                "name": "get_weather",
+                "input": {"city": "Ottawa"},
+            },
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 5, "output_tokens": 7},
+    }
+
+    backend = _backend(lambda request: httpx.Response(200, json=reply))
+    result = asyncio.run(backend.complete(_request(_user("weather?"))))
+
+    assert result.finish_reason == "tool_calls"
+    assert result.message.parts == [
+        TextPart(text=""),
+        ToolCallPart(id="toolu_9", name="get_weather", arguments={"city": "Ottawa"}),
+    ]

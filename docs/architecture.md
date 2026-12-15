@@ -1,12 +1,54 @@
 # Architecture
 
-Status: Week 1. Only the edge exists so far (`api/app.py`, `config.py`).
+Status: Week 2. The OpenAI-format edge, the internal core types, the Anthropic
+backend, and the request ledger exist. Routing, streaming, tools, and the
+Anthropic-format edge come in later weeks.
 
 The full design is in `Planning Docs/gateway-plan.md` (section 3, architecture)
 and the module-by-module allowed-imports table in section 6B. The import rules
 are enforced in CI by the `import-linter` contracts in `pyproject.toml`.
 
+## Layers
+
 Dependencies point inward: HTTP at the edge, logic in the middle, adapters at
 the outside. Config is passed into constructors, never read from module globals.
+
+| Package | What it holds | May import |
+|---|---|---|
+| `api/` | FastAPI app, middleware, the OpenAI wire schemas, translation, routes, errors, key auth | `core`, `storage`, `backends.base` (the protocol only), `config` |
+| `core/` | Internal request, response, message, and error types | pydantic and the standard library only |
+| `backends/` | Provider adapters: Anthropic (httpx) and the scripted fake. The Anthropic adapter takes its key as an argument. | `core` |
+| `storage/` | The request ledger: protocol, in-memory and Postgres implementations, migrations | `core` |
+| `config.py` | Settings loaded from environment variables | nothing from the app |
+
+`core/` and `backends/` must not import `api/`, and `storage/` must not either.
+
+## Request path (chat completions)
+
+1. The request ID middleware assigns an ID and stores it on the request.
+2. The bearer key check runs. A missing or wrong key returns 401 and stops here.
+3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field.
+4. The wire request translates to a core `Request`.
+5. The backend (`AnthropicBackend`) completes it and returns a core `Response`.
+6. The core response translates back to the OpenAI wire shape.
+7. A ledger row is written, whether the request succeeded or failed.
+
+Errors from the backend are mapped to the OpenAI envelope in one place
+(`api/openai/errors.py`). Upstream 4xx and 5xx statuses pass through; other
+failures return 502.
+
+## Request ledger
+
+One `LedgerRow` per chat request, stored in Postgres (`storage/postgres.py`,
+schema in `storage/migrations/0001_ledger.sql`). The app uses the Postgres
+ledger; the in-memory ledger is for tests. Requests that fail auth or body
+validation do not reach the route and write no row. Cost and time to first
+token are empty until pricing and streaming exist.
+
+## Decisions
+
+- ADR 0002: httpx for upstream model calls.
+- ADR 0003: OpenAI chat completions as the primary ingress.
+- ADR 0004: a static gateway API key, to be replaced by per-key auth in Week 7.
 
 Updated each week; the final version lands in Week 12.

@@ -43,7 +43,7 @@ def create_app(
     def version() -> dict[str, str]:
         return {"message": settings.commit_hash}
 
-    app.include_router(openai_router(backend.complete, served_models))
+    app.include_router(openai_router(backend.complete, served_models, settings.gateway_api_key))
     install_openai_error_handlers(app)
 
     @app.middleware("http")

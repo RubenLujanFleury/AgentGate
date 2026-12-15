@@ -7,13 +7,17 @@ The backend is scripted, so these tests make no network calls.
 import openai
 import pytest
 from fastapi.testclient import TestClient
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import (
+    ChatCompletionMessageFunctionToolCall,
+    ChatCompletionMessageParam,
+    ChatCompletionToolParam,
+)
 
 from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError
-from agentgate.core.types import Message, Request, Response, TextPart, Usage
+from agentgate.core.types import Message, Request, Response, TextPart, ToolCallPart, Usage
 from agentgate.storage.ledger import InMemoryLedger
 
 MODEL = "claude-haiku-5-5"
@@ -100,3 +104,53 @@ def test_wrong_key_raises_authentication_error() -> None:
 
     with pytest.raises(openai.AuthenticationError):
         client.chat.completions.create(model=MODEL, messages=MESSAGES)
+
+
+def test_sdk_tool_call_round_trip_without_streaming() -> None:
+    tool_call_reply = Response(
+        id="msg_tool",
+        model=MODEL,
+        created=0,
+        message=Message(
+            role="assistant",
+            parts=[ToolCallPart(id="call_1", name="get_weather", arguments={"city": "Ottawa"})],
+        ),
+        finish_reason="tool_calls",
+        usage=Usage(prompt_tokens=10, completion_tokens=5),
+    )
+    client = _client(FakeBackend([tool_call_reply, _reply("It is 18C in Ottawa.")]))
+    tools: list[ChatCompletionToolParam] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
+        }
+    ]
+
+    first = client.chat.completions.create(model=MODEL, messages=MESSAGES, tools=tools)
+    tool_calls = first.choices[0].message.tool_calls
+    assert tool_calls
+    call = tool_calls[0]
+    assert isinstance(call, ChatCompletionMessageFunctionToolCall)
+    assert call.function.name == "get_weather"
+
+    history: list[ChatCompletionMessageParam] = [
+        *MESSAGES,
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.function.name, "arguments": call.function.arguments},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": call.id, "content": "18C"},
+    ]
+    second = client.chat.completions.create(model=MODEL, messages=history, tools=tools)
+
+    assert second.choices[0].message.content == "It is 18C in Ottawa."

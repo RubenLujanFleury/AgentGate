@@ -6,8 +6,18 @@ from typing import Literal
 
 import httpx
 
-from agentgate.core.errors import BackendError, RequestRejected
-from agentgate.core.types import Message, Request, Response, TextPart, Usage
+from agentgate.core.errors import BackendError
+from agentgate.core.types import (
+    Message,
+    Part,
+    Request,
+    Response,
+    TextPart,
+    ToolCallPart,
+    ToolDefinition,
+    ToolResultPart,
+    Usage,
+)
 
 logger = logging.getLogger("agentgate.backends.anthropic")
 
@@ -78,15 +88,16 @@ def _log_upstream_error(response: httpx.Response) -> None:
 
 
 def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str, object]:
-    """Build the Messages API JSON body. Raises RequestRejected for parts not supported yet."""
+    """Build the Messages API JSON body. System text goes in `system`; tool parts become blocks."""
     system: list[str] = []
     messages: list[dict[str, object]] = []
     for message in request.messages:
-        text = _text_of(message)
         if message.role == "system":
-            system.append(text)
+            system.append(_text_of(message))
         else:
-            messages.append({"role": message.role, "content": text})
+            # Anthropic has no "tool" role: tool results travel as user content blocks.
+            role = "user" if message.role == "tool" else message.role
+            messages.append({"role": role, "content": _content_of(message)})
 
     payload: dict[str, object] = {
         "model": request.model,
@@ -95,6 +106,8 @@ def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str,
     }
     if system:
         payload["system"] = "\n\n".join(system)
+    if request.tools:
+        payload["tools"] = [_to_anthropic_tool(tool) for tool in request.tools]
     if request.temperature is not None:
         payload["temperature"] = request.temperature
     if request.stop:
@@ -103,10 +116,34 @@ def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str,
 
 
 def _text_of(message: Message) -> str:
-    """Return the text of a message. Tool calls and tool results are not supported yet."""
-    if message.role == "tool" or any(not isinstance(part, TextPart) for part in message.parts):
-        raise RequestRejected("messages", "tool calls and tool results are not supported yet")
     return "".join(part.text for part in message.parts if isinstance(part, TextPart))
+
+
+def _content_of(message: Message) -> str | list[dict[str, object]]:
+    """Plain text stays a string. Anything with tool parts becomes a list of content blocks."""
+    if all(isinstance(part, TextPart) for part in message.parts):
+        return _text_of(message)
+    blocks: list[dict[str, object]] = []
+    for part in message.parts:
+        if isinstance(part, TextPart):
+            blocks.append({"type": "text", "text": part.text})
+        elif isinstance(part, ToolCallPart):
+            blocks.append(
+                {"type": "tool_use", "id": part.id, "name": part.name, "input": part.arguments}
+            )
+        elif isinstance(part, ToolResultPart):
+            blocks.append(
+                {"type": "tool_result", "tool_use_id": part.tool_call_id, "content": part.content}
+            )
+    return blocks
+
+
+def _to_anthropic_tool(tool: ToolDefinition) -> dict[str, object]:
+    return {
+        "name": tool.name,
+        "description": tool.description,
+        "input_schema": tool.parameters or {"type": "object", "properties": {}},
+    }
 
 
 def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
@@ -138,6 +175,16 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
     )
+    parts: list[Part] = [TextPart(text=text)]
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            tool_id, name, arguments = block.get("id"), block.get("name"), block.get("input")
+            if not (
+                isinstance(tool_id, str) and isinstance(name, str) and isinstance(arguments, dict)
+            ):
+                raise BackendError("Upstream tool call was malformed")
+            parts.append(ToolCallPart(id=tool_id, name=name, arguments=arguments))
+
     stop = reply.get("stop_reason")
     finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
 
@@ -145,7 +192,7 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
         id=reply_id,
         model=model,
         created=int(time.time()),
-        message=Message(role="assistant", parts=[TextPart(text=text)]),
+        message=Message(role="assistant", parts=parts),
         finish_reason=finish_reason,
         usage=Usage(prompt_tokens=prompt, completion_tokens=completion),
     )

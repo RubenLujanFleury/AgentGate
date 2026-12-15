@@ -93,11 +93,36 @@ def test_stop_string_becomes_a_list() -> None:
     assert core.stop == ["END"]
 
 
+def test_tools_map_to_core_tool_definitions() -> None:
+    core = to_core_request(
+        _request(
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "description": "Weather for a city",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+            tool_choice="auto",
+        )
+    )
+
+    assert len(core.tools) == 1
+    assert core.tools[0].name == "get_weather"
+    assert core.tools[0].description == "Weather for a city"
+    assert core.tools[0].parameters["properties"] == {"city": {"type": "string"}}
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("tools", [{"type": "function", "function": {"name": "get_weather"}}]),
-        ("tool_choice", "auto"),
+        ("tool_choice", "required"),
         ("stream", True),
         ("stream_options", {"include_usage": True}),
     ],

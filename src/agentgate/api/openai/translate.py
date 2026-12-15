@@ -9,6 +9,7 @@ from agentgate.api.openai.schemas import (
     Choice,
     FunctionCall,
     TextContentPart,
+    Tool,
     ToolCall,
     Usage,
 )
@@ -21,16 +22,15 @@ from agentgate.core.types import (
     Response,
     TextPart,
     ToolCallPart,
+    ToolDefinition,
     ToolResultPart,
 )
 
 
 def to_core_request(request: ChatRequest) -> Request:
     """Map a validated OpenAI request to the core model. Raises RequestRejected if unsupported."""
-    if request.tools is not None:
-        raise RequestRejected("tools", "tools are not supported yet")
-    if request.tool_choice is not None:
-        raise RequestRejected("tool_choice", "tool_choice is not supported yet")
+    if request.tool_choice not in (None, "auto"):
+        raise RequestRejected("tool_choice", "only tool_choice 'auto' is supported for now")
     if request.stream:
         raise RequestRejected("stream", "streaming is not supported yet")
     if request.stream_options is not None:
@@ -50,6 +50,7 @@ def to_core_request(request: ChatRequest) -> Request:
         temperature=request.temperature,
         max_tokens=max_tokens,
         stop=stop,
+        tools=[_to_core_tool(tool) for tool in request.tools or []],
     )
 
 
@@ -104,6 +105,14 @@ def _to_core_message(message: WireMessage) -> Message:
     for call in message.tool_calls or []:
         parts.append(_to_core_tool_call(call))
     return Message(role=message.role, parts=parts)
+
+
+def _to_core_tool(tool: Tool) -> ToolDefinition:
+    return ToolDefinition(
+        name=tool.function.name,
+        description=tool.function.description or "",
+        parameters=tool.function.parameters or {},
+    )
 
 
 def _to_core_tool_call(call: ToolCall) -> ToolCallPart:

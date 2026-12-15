@@ -15,6 +15,7 @@ dependencies = [
 dev = [
     "import-linter",
     "mypy",
+    "openai>=3.69.1",
     "pytest",
     "ruff",
 ]
@@ -56,3 +57,15 @@ name = "config stays free of the web framework and the HTTP layer"
 type = "forbidden"
 source_modules = ["agentgate.config"]
 forbidden_modules = ["fastapi", "agentgate.api"]
+
+[[tool.importlinter.contracts]]
+name = "core and backends do not import the HTTP layer"
+type = "forbidden"
+source_modules = ["agentgate.core", "agentgate.backends"]
+forbidden_modules = ["agentgate.api"]
+
+[[tool.importlinter.contracts]]
+name = "storage does not import the HTTP layer"
+type = "forbidden"
+source_modules = ["agentgate.storage"]
+forbidden_modules = ["agentgate.api"]

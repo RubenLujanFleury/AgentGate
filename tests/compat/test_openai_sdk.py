@@ -1,0 +1,102 @@
+"""Compatibility: the real OpenAI Python SDK talks to the gateway in process.
+
+Client code changes only base_url and api_key, which is the promise in ADR 0003.
+The backend is scripted, so these tests make no network calls.
+"""
+
+import openai
+import pytest
+from fastapi.testclient import TestClient
+from openai.types.chat import ChatCompletionMessageParam
+
+from agentgate.api.app import create_app
+from agentgate.backends.fake import FakeBackend
+from agentgate.config import Settings
+from agentgate.core.errors import BackendError
+from agentgate.core.types import Message, Request, Response, TextPart, Usage
+from agentgate.storage.ledger import InMemoryLedger
+
+MODEL = "claude-haiku-5-5"
+GATEWAY_KEY = "gw-test-key"
+SETTINGS = Settings(
+    commit_hash="abc1234",
+    database_url="postgresql://unused",
+    anthropic_api_key="k",
+    gateway_api_key=GATEWAY_KEY,
+)
+MESSAGES: list[ChatCompletionMessageParam] = [{"role": "user", "content": "hi"}]
+
+
+def _reply(text: str = "hello") -> Response:
+    return Response(
+        id="msg_1",
+        model=MODEL,
+        created=0,
+        message=Message(role="assistant", parts=[TextPart(text=text)]),
+        finish_reason="stop",
+        usage=Usage(prompt_tokens=3, completion_tokens=2),
+    )
+
+
+class _RateLimited:
+    async def complete(self, request: Request) -> Response:
+        raise BackendError("slow down", status_code=429)
+
+
+def _client(backend: object, api_key: str = GATEWAY_KEY) -> openai.OpenAI:
+    app = create_app(
+        SETTINGS,
+        backend,  # type: ignore[arg-type]
+        served_models=(MODEL,),
+        ledger=InMemoryLedger(),
+        backend_name="fake",
+    )
+    # max_retries=0: the SDK would otherwise back off and retry a 429, slowing the test.
+    return openai.OpenAI(
+        base_url="http://testserver/v1",
+        api_key=api_key,
+        http_client=TestClient(app),
+        max_retries=0,
+    )
+
+
+def test_plain_chat_returns_a_reply_the_sdk_can_read() -> None:
+    client = _client(FakeBackend([_reply("hello")]))
+
+    completion = client.chat.completions.create(model=MODEL, messages=MESSAGES)
+
+    assert completion.choices[0].message.content == "hello"
+    assert completion.choices[0].finish_reason == "stop"
+    assert completion.usage is not None
+    assert completion.usage.prompt_tokens == 3
+
+
+def test_models_list_names_the_served_model() -> None:
+    client = _client(FakeBackend([_reply()]))
+
+    assert [model.id for model in client.models.list().data] == [MODEL]
+
+
+def test_backend_429_raises_rate_limit_error() -> None:
+    client = _client(_RateLimited())
+
+    with pytest.raises(openai.RateLimitError) as info:
+        client.chat.completions.create(model=MODEL, messages=MESSAGES)
+
+    assert info.value.status_code == 429
+
+
+def test_rejected_field_raises_bad_request_naming_the_field() -> None:
+    client = _client(FakeBackend([_reply()]))
+
+    with pytest.raises(openai.BadRequestError) as info:
+        client.chat.completions.create(model=MODEL, messages=MESSAGES, stream=True)
+
+    assert "stream" in str(info.value)
+
+
+def test_wrong_key_raises_authentication_error() -> None:
+    client = _client(FakeBackend([_reply()]), api_key="wrong-key")
+
+    with pytest.raises(openai.AuthenticationError):
+        client.chat.completions.create(model=MODEL, messages=MESSAGES)

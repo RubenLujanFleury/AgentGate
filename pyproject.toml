@@ -69,3 +69,8 @@ name = "storage does not import the HTTP layer"
 type = "forbidden"
 source_modules = ["agentgate.storage"]
 forbidden_modules = ["agentgate.api"]
+
+[[tool.importlinter.contracts]]
+name = "backend adapters do not import each other"
+type = "independence"
+modules = ["agentgate.backends.anthropic", "agentgate.backends.openai_compat"]

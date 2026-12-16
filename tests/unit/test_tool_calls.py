@@ -42,6 +42,8 @@ TOOLS: list[dict[str, Any]] = [
 
 
 class _ScriptedBackend:
+    name = "fake"
+
     def __init__(self, replies: list[Response]) -> None:
         self._replies = replies
         self.requests: list[Request] = []
@@ -77,9 +79,7 @@ def _text_reply() -> Response:
 
 
 def _client(backend: _ScriptedBackend) -> TestClient:
-    app = create_app(
-        SETTINGS, backend, served_models=(MODEL,), ledger=InMemoryLedger(), backend_name="fake"
-    )
+    app = create_app(SETTINGS, backend, served_models=(MODEL,), ledger=InMemoryLedger())
     return TestClient(app, headers=AUTH)
 
 

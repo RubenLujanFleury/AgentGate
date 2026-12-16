@@ -26,6 +26,8 @@ class FakeBackend:
     Learn: typing.Protocol (structural typing); test doubles.
     """
 
+    name = "fake"
+
     def __init__(self, script: list[Response]) -> None:
         if not script:
             raise ValueError("Did not receive a response")

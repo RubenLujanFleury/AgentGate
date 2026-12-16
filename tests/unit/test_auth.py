@@ -23,6 +23,8 @@ BODY: dict[str, Any] = {"model": MODEL, "messages": [{"role": "user", "content":
 
 
 class _Backend:
+    name = "fake"
+
     async def complete(self, request: Request) -> Response:
         return Response(
             id="msg_1",

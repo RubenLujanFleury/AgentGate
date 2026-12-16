@@ -34,6 +34,8 @@ _FINISH_REASONS: dict[str, Literal["stop", "length", "tool_calls"]] = {
 class AnthropicBackend:
     """Calls the Anthropic Messages API and returns a core Response."""
 
+    name = "anthropic"
+
     def __init__(
         self,
         api_key: str,

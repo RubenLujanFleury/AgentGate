@@ -23,7 +23,6 @@ def create_app(
     backend: Backend,
     served_models: tuple[str, ...] = (),
     ledger: Ledger | None = None,
-    backend_name: str = "unknown",
 ) -> FastAPI:
     """Build the FastAPI app from the given settings and backend.
 
@@ -55,7 +54,7 @@ def create_app(
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
-            backend_name,
+            backend.name,
         )
     )
     install_openai_error_handlers(app)

@@ -37,6 +37,8 @@ def _reply() -> Response:
 
 
 class _RecordingBackend:
+    name = "fake"
+
     def __init__(self, error: BackendError | None = None) -> None:
         self.requests: list[Request] = []
         self._error = error

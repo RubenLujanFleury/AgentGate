@@ -26,6 +26,8 @@ BODY: dict[str, Any] = {"model": MODEL, "messages": [{"role": "user", "content":
 
 
 class _Backend:
+    name = "fake"
+
     def __init__(self, error: BackendError | None = None) -> None:
         self._error = error
 
@@ -48,7 +50,6 @@ def _client(backend: _Backend, ledger: InMemoryLedger) -> TestClient:
         backend,
         served_models=(MODEL,),
         ledger=ledger,
-        backend_name="fake",
     )
     return TestClient(app, headers=AUTH)
 

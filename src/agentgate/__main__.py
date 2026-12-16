@@ -34,7 +34,6 @@ def main() -> None:
         backend,
         served_models=SERVED_MODELS,
         ledger=PostgresLedger(settings.database_url),
-        backend_name="anthropic",
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")
 

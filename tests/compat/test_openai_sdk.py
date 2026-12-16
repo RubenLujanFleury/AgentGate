@@ -43,6 +43,8 @@ def _reply(text: str = "hello") -> Response:
 
 
 class _RateLimited:
+    name = "fake"
+
     async def complete(self, request: Request) -> Response:
         raise BackendError("slow down", status_code=429)
 
@@ -53,7 +55,6 @@ def _client(backend: object, api_key: str = GATEWAY_KEY) -> openai.OpenAI:
         backend,  # type: ignore[arg-type]
         served_models=(MODEL,),
         ledger=InMemoryLedger(),
-        backend_name="fake",
     )
     # max_retries=0: the SDK would otherwise back off and retry a 429, slowing the test.
     return openai.OpenAI(

@@ -13,6 +13,7 @@ class Backend(Protocol):
     """A model provider that can complete a non-streaming chat request.
 
     Contract:
+    - `name` is the backend's label, written to the ledger. Each adapter sets it.
     - `complete` takes a core Request and returns a core Response, whatever
       format the upstream provider uses.
     - `complete` does not retry, time out, or fall back. Those belong to
@@ -29,6 +30,8 @@ class Backend(Protocol):
 
     Learn: typing.Protocol (structural typing); async def and asyncio tasks.
     """
+
+    name: str
 
     async def complete(self, request: Request) -> Response:
         raise NotImplementedError

@@ -11,12 +11,9 @@ import os
 import uvicorn
 
 from agentgate.api.app import create_app
-from agentgate.backends.anthropic import AnthropicBackend
+from agentgate.backends.registry import build_backend
 from agentgate.config import load_settings
 from agentgate.storage.postgres import PostgresLedger
-
-# The models this gateway advertises on GET /v1/models. Routing and aliases come in Week 6.
-SERVED_MODELS = ("claude-haiku-5-5",)
 
 
 def main() -> None:
@@ -28,11 +25,10 @@ def main() -> None:
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = load_settings(os.environ)
-    backend = AnthropicBackend(api_key=settings.anthropic_api_key)
     app = create_app(
         settings,
-        backend,
-        served_models=SERVED_MODELS,
+        build_backend(settings),
+        served_models=settings.served_models,
         ledger=PostgresLedger(settings.database_url),
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")

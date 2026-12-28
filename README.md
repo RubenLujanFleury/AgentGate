@@ -18,15 +18,19 @@ docs/            architecture notes and ADRs
 
 ## Configuration
 
-The app reads these environment variables at startup and refuses to start if
-any is missing.
+The app reads these environment variables at startup and refuses to start if a
+required one is missing or empty.
 
-| Variable | Purpose |
-|---|---|
-| `ANTHROPIC_API_KEY` | Your Anthropic key. The gateway uses it to call Claude. Never sent to clients. |
-| `GATEWAY_API_KEY` | A secret you choose. Clients must send it as `Authorization: Bearer <key>`. |
-| `DATABASE_URL` | Postgres connection string. |
-| `AGENTGATE_COMMIT_HASH` | Commit the image was built from. `GET /version` returns it. |
+| Variable | Required | Purpose |
+|---|---|---|
+| `GATEWAY_API_KEY` | yes | A secret you choose. Clients must send it as `Authorization: Bearer <key>`. |
+| `DATABASE_URL` | yes | Postgres connection string. |
+| `AGENTGATE_COMMIT_HASH` | yes | Commit the image was built from. `GET /version` returns it. |
+| `BACKEND` | no | `anthropic` (default) or `openai_compat` (OpenAI, OpenRouter, or Ollama). |
+| `ANTHROPIC_API_KEY` | for `anthropic` | Your Anthropic key. The gateway uses it to call Claude. Never sent to clients. |
+| `OPENAI_COMPAT_BASE_URL` | for `openai_compat` | Base URL of the endpoint, including `/v1`. |
+| `OPENAI_COMPAT_API_KEY` | no | Key for that endpoint. Leave it empty for Ollama. |
+| `SERVED_MODELS` | no | Comma-separated model names to list on `GET /v1/models`. Default: `claude-haiku-5-5`. |
 
 Generate a gateway key:
 
@@ -55,6 +59,21 @@ make run         # serve on http://0.0.0.0:8000
 
 With Docker: `cp .env.example .env`, fill in the values, then `docker compose up`.
 
+To use a local model instead of Claude, set these in `.env`:
+
+```
+BACKEND=openai_compat
+OPENAI_COMPAT_BASE_URL=http://ollama:11434/v1
+SERVED_MODELS=llama3.2
+```
+
+Then start the `local-models` profile and pull the model once:
+
+```
+docker compose --profile local-models up -d
+docker compose exec ollama ollama pull llama3.2
+```
+
 ## Using the gateway
 
 Every request to `/v1/chat/completions` and `/v1/models` needs the gateway key.
@@ -78,7 +97,7 @@ curl http://localhost:8000/v1/models -H "Authorization: Bearer $GATEWAY_API_KEY"
 Any OpenAI SDK works by setting its base URL to `http://<host>:8000/v1` and its
 API key to your gateway key.
 
-Served models: `claude-haiku-5-5`.
+Served models: set by `SERVED_MODELS` (default `claude-haiku-5-5`).
 
 Every response carries an `x-request-id` header, and the server logs one line per request.
 

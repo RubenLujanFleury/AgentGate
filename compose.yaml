@@ -3,7 +3,7 @@ services:
     build: .
     ports:
       - "127.0.0.1:8000:8000"
-    env_file: .env  # ANTHROPIC_API_KEY, GATEWAY_API_KEY, and the rest
+    env_file: .env  # BACKEND, ANTHROPIC_API_KEY, GATEWAY_API_KEY, and the rest
     environment:
       # Overrides the placeholder DATABASE_URL in .env, so the app always reaches the db service.
       DATABASE_URL: postgresql://agentgate:${POSTGRES_PASSWORD}@db:5432/agentgate
@@ -24,5 +24,14 @@ services:
       interval: 5s
       retries: 10
 
+  # Local model server for testing only. Start with: docker compose --profile local-models up
+  # Set BACKEND=openai_compat and OPENAI_COMPAT_BASE_URL=http://ollama:11434/v1 in .env to use it.
+  ollama:
+    image: ollama/ollama
+    profiles: ["local-models"]
+    volumes:
+      - ollama:/root/.ollama
+
 volumes:
   pgdata:
+  ollama:

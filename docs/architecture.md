@@ -17,7 +17,8 @@ the outside. Config is passed into constructors, never read from module globals.
 |---|---|---|
 | `api/` | FastAPI app, middleware, the OpenAI wire schemas, translation, routes, errors, key auth | `core`, `storage`, `backends.base` (the protocol only), `config` |
 | `core/` | Internal request, response, message, and error types | pydantic and the standard library only |
-| `backends/` | Provider adapters: Anthropic (httpx) and the scripted fake. The Anthropic adapter takes its key as an argument. | `core` |
+| `backends/` | Provider adapters: Anthropic, OpenAI-compatible (both httpx), and the scripted fake. Adapters take their key and base URL as arguments. | `core` |
+| `backends/registry.py` | Builds the adapter that `BACKEND` names. The only module that knows every adapter. | `core`, `config`, the adapters |
 | `storage/` | The request ledger: protocol, in-memory and Postgres implementations, migrations | `core` |
 | `config.py` | Settings loaded from environment variables | nothing from the app |
 
@@ -29,7 +30,7 @@ the outside. Config is passed into constructors, never read from module globals.
 2. The bearer key check runs. A missing or wrong key returns 401 and stops here.
 3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field.
 4. The wire request translates to a core `Request`.
-5. The backend (`AnthropicBackend`) completes it and returns a core `Response`.
+5. The configured backend (`BACKEND`: `anthropic` or `openai_compat`) completes it and returns a core `Response`.
 6. The core response translates back to the OpenAI wire shape.
 7. A ledger row is written, whether the request succeeded or failed.
 

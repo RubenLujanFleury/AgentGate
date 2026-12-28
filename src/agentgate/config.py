@@ -3,6 +3,9 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+BACKEND_NAMES = ("anthropic", "openai_compat")
+DEFAULT_SERVED_MODELS = ("claude-haiku-5-5",)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -10,35 +13,59 @@ class Settings:
 
     commit_hash: the git commit the image was built from. GET /version returns it.
     database_url: Postgres connection string.
-    anthropic_api_key: key for the Anthropic API. Hidden from repr so logs never show it.
     gateway_api_key: the key clients must send as Authorization: Bearer. Hidden from repr.
+    backend: which adapter serves requests: "anthropic" or "openai_compat".
+    served_models: the model names GET /v1/models advertises.
+    anthropic_api_key: key for the Anthropic API. Hidden from repr.
+    openai_compat_base_url: base URL of an OpenAI-compatible endpoint, including /v1.
+    openai_compat_api_key: optional key for that endpoint. Hidden from repr.
 
     Learn: frozen dataclasses (dataclasses module docs).
     """
 
     commit_hash: str
     database_url: str
-    anthropic_api_key: str = field(repr=False)
     gateway_api_key: str = field(repr=False)
+    backend: str = "anthropic"
+    served_models: tuple[str, ...] = DEFAULT_SERVED_MODELS
+    anthropic_api_key: str | None = field(default=None, repr=False)
+    openai_compat_base_url: str | None = None
+    openai_compat_api_key: str | None = field(default=None, repr=False)
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
     """Build Settings from an environment mapping (pass os.environ from the caller).
 
-    Reads AGENTGATE_COMMIT_HASH, DATABASE_URL, ANTHROPIC_API_KEY, and GATEWAY_API_KEY.
+    Always reads DATABASE_URL, AGENTGATE_COMMIT_HASH, and GATEWAY_API_KEY. Reads BACKEND
+    (default "anthropic"), then the variables that backend needs: ANTHROPIC_API_KEY for
+    "anthropic", OPENAI_COMPAT_BASE_URL for "openai_compat". Optional: OPENAI_COMPAT_API_KEY,
+    and SERVED_MODELS (comma-separated).
 
-    Failure modes: raises ValueError naming the variable if any one is missing.
+    Failure modes: raises ValueError naming the variable if a required one is empty, or
+    naming the value if BACKEND is not a known backend.
 
     Learn: the 12-factor config section on environment variables.
     """
+    backend = env.get("BACKEND") or "anthropic"
+    if backend not in BACKEND_NAMES:
+        raise ValueError(f"BACKEND must be one of {', '.join(BACKEND_NAMES)}, got {backend!r}")
 
-    for name in ("DATABASE_URL", "AGENTGATE_COMMIT_HASH", "ANTHROPIC_API_KEY", "GATEWAY_API_KEY"):
-        if name not in env:
+    required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY"]
+    required.append("ANTHROPIC_API_KEY" if backend == "anthropic" else "OPENAI_COMPAT_BASE_URL")
+    for name in required:
+        if not env.get(name):
             raise ValueError(f"{name} is required")
+
+    served = (env.get("SERVED_MODELS") or "").split(",")
+    served_models = tuple(name.strip() for name in served if name.strip()) or DEFAULT_SERVED_MODELS
 
     return Settings(
         commit_hash=env["AGENTGATE_COMMIT_HASH"],
         database_url=env["DATABASE_URL"],
-        anthropic_api_key=env["ANTHROPIC_API_KEY"],
         gateway_api_key=env["GATEWAY_API_KEY"],
+        backend=backend,
+        served_models=served_models,
+        anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
+        openai_compat_base_url=env.get("OPENAI_COMPAT_BASE_URL") or None,
+        openai_compat_api_key=env.get("OPENAI_COMPAT_API_KEY") or None,
     )

@@ -5,9 +5,8 @@ FastAPI app: GET /health, GET /version, and the OpenAI-compatible routes.
 import logging
 import uuid
 
-from fastapi import FastAPI, Request
-from fastapi.responses import Response
-from starlette.middleware.base import RequestResponseEndpoint
+from fastapi import FastAPI
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentgate.api.openai.errors import install_openai_error_handlers
 from agentgate.api.openai.routes import openai_router
@@ -60,19 +59,39 @@ def create_app(
     )
     install_openai_error_handlers(app)
 
-    @app.middleware("http")
-    async def request_id(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        rid = uuid.uuid4().hex
-        request.state.request_id = rid  # the chat route reads this for its ledger row
-        response = await call_next(request)
-        response.headers["x-request-id"] = rid
-        logger.info(
-            "%s %s %s request_id=%s",
-            request.method,
-            request.url.path,
-            response.status_code,
-            rid,
-        )
-        return response
-
+    app.add_middleware(_RequestIdMiddleware)
     return app
+
+
+class _RequestIdMiddleware:
+    """Gives each HTTP request an id, sends it as x-request-id, and logs one line per request.
+
+    Pure ASGI on purpose. Starlette's BaseHTTPMiddleware sends the response through its own
+    send, so a client that stops reading blocks that send and a cut stream never ends.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        rid = uuid.uuid4().hex
+        # The chat route reads this from request.state for its ledger row.
+        scope.setdefault("state", {})["request_id"] = rid
+
+        async def send_with_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [*message.get("headers", []), (b"x-request-id", rid.encode())]
+                message["headers"] = headers
+                logger.info(
+                    "%s %s %s request_id=%s",
+                    scope["method"],
+                    scope["path"],
+                    message["status"],
+                    rid,
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_with_id)

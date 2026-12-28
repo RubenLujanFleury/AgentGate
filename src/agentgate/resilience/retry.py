@@ -49,7 +49,8 @@ class Attempts:
     - When a backend's tries run out, or its Retry-After is longer than RETRY_BUDGET_SECONDS,
       the next backend is tried. A fallback that cannot take the request's tools is skipped.
     - A BackendError that is not retryable is raised at once, with no fallback.
-    - When every backend has failed, the last BackendError is raised.
+    - When the fallback fails, the primary's last BackendError is raised. A fallback's error
+      is logged, never sent, so a misconfigured fallback cannot hide the primary's failure.
     - `index` is the position of the backend that ran last. The ledger reads it.
 
     ponytail: one attempt count and one wait budget for every backend. Per-backend policy
@@ -62,18 +63,27 @@ class Attempts:
         self._backends = backends
 
     async def run[T](self, request: Request, call: Callable[[Backend], Awaitable[T]]) -> T:
-        last: BackendError | None = None
+        primary_error: BackendError | None = None
         for index, backend in enumerate(self._backends):
             if index > 0 and request.tools and not backend.supports_tools:
                 logger.warning("fallback %s skipped: it cannot take tools", backend.name)
                 continue
             self.index = index
+            last: BackendError | None = None
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 try:
                     return await call(backend)
                 except BackendError as exc:
                     if not is_retryable(exc):
-                        raise
+                        if index == 0:
+                            raise
+                        logger.warning(
+                            "fallback %s failed status=%s, the client gets the primary's error",
+                            backend.name,
+                            exc.status_code,
+                        )
+                        assert primary_error is not None  # the primary ran before the fallback
+                        raise primary_error from None
                     last = exc
                     if attempt == MAX_ATTEMPTS:
                         break
@@ -89,5 +99,7 @@ class Attempts:
                         wait,
                     )
                     await _pause(wait)
-        assert last is not None  # the first backend always gets one attempt
-        raise last
+            if index == 0:
+                primary_error = last
+        assert primary_error is not None  # the primary's tries always end in an error
+        raise primary_error

@@ -331,6 +331,29 @@ def test_fallback_is_never_used_after_the_first_chunk() -> None:
     assert len(fallback.streams) == 1
 
 
+def test_a_non_retryable_fallback_error_leaves_the_primary_error_to_the_client() -> None:
+    primary = FakeBackend(streams=[down(503), down(503), down(503)], name="primary")
+    fallback = FakeBackend(
+        streams=[BackendError("fallback refused", status_code=401)], name="fallback"
+    )
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "upstream failed"
+    assert fallback.streams == []  # the fallback ran once and its error was not sent
+
+
+def test_a_fallback_that_keeps_failing_also_leaves_the_primary_error_to_the_client() -> None:
+    primary = FakeBackend(streams=[down(500), down(500), down(500)], name="primary")
+    fallback = FakeBackend(streams=[down(502), down(502), down(502)], name="fallback")
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 500
+    assert len(fallback.streams) == 0
+
+
 def test_fallback_answers_a_plain_call_when_the_primary_keeps_failing() -> None:
     primary = FakeBackend(script=[down(500), down(500), down(500)], name="primary")
     fallback = FakeBackend(script=[_reply()], name="fallback")

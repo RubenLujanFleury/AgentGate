@@ -154,7 +154,7 @@ class _StreamTranslator:
             try:
                 events += self._translate(json.loads(line.removeprefix(b"data:")))
             except (AttributeError, KeyError, TypeError, ValueError):
-                events += [ErrorEvent(message="Upstream sent a malformed stream event")]
+                events.append(ErrorEvent(message="Upstream sent a malformed stream event"))
         return events
 
     def partial_usage(self) -> list[StreamEvent]:

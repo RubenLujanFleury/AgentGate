@@ -181,6 +181,7 @@ class _StreamTranslator:
         match event["type"]:
             case "message_start":
                 self._read_usage(event["message"])
+                return self.partial_usage()
             case "content_block_start" if event["content_block"]["type"] == "tool_use":
                 block = event["content_block"]
                 index = self._tools[event["index"]] = len(self._tools)
@@ -190,6 +191,7 @@ class _StreamTranslator:
             case "message_delta":
                 self._read_usage(event)
                 self._stop_reason = event["delta"].get("stop_reason")
+                return self.partial_usage()
             case "message_stop":
                 return self._finish()
             case "error":
@@ -227,11 +229,6 @@ class _StreamTranslator:
                 for index in self._tools.values()
                 if index not in self._tools_with_arguments
             ]
-        if self._prompt_tokens is not None and self._completion_tokens is not None:
-            usage = Usage(
-                prompt_tokens=self._prompt_tokens, completion_tokens=self._completion_tokens
-            )
-            events.append(UsageEvent(usage=usage))
         return [*events, FinishEvent(finish_reason=reason)]
 
 

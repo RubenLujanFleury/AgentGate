@@ -80,8 +80,8 @@ def test_fake_does_not_count_a_stream_read_to_the_end() -> None:
 def test_anthropic_stream_that_ends_without_message_stop_reports_usage_seen_so_far() -> None:
     events = _collect(_replay(START, _text("hi")))
 
-    assert [type(event) for event in events] == [TextDelta, UsageEvent, ErrorEvent]
-    assert events[1] == SEEN_SO_FAR
+    assert [type(event) for event in events] == [UsageEvent, TextDelta, UsageEvent, ErrorEvent]
+    assert events[2] == SEEN_SO_FAR
 
 
 def test_anthropic_upstream_error_event_reports_usage_seen_so_far() -> None:
@@ -89,8 +89,8 @@ def test_anthropic_upstream_error_event_reports_usage_seen_so_far() -> None:
 
     events = _collect(_replay(START, _text("hi"), error))
 
-    assert [type(event) for event in events] == [TextDelta, UsageEvent, ErrorEvent]
-    assert events[1] == SEEN_SO_FAR
+    assert [type(event) for event in events] == [UsageEvent, TextDelta, UsageEvent, ErrorEvent]
+    assert events[2] == SEEN_SO_FAR
 
 
 def test_anthropic_connection_reset_mid_stream_reports_usage_seen_so_far() -> None:
@@ -105,5 +105,5 @@ def test_anthropic_connection_reset_mid_stream_reports_usage_seen_so_far() -> No
 
     events = _collect(backend)
 
-    assert [type(event) for event in events] == [TextDelta, UsageEvent, ErrorEvent]
-    assert events[1] == SEEN_SO_FAR
+    assert [type(event) for event in events] == [UsageEvent, TextDelta, UsageEvent, ErrorEvent]
+    assert events[2] == SEEN_SO_FAR

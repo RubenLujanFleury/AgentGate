@@ -48,8 +48,10 @@ schema in `storage/migrations/0001_ledger.sql`). The app uses the Postgres
 ledger; the in-memory ledger is for tests. Requests that fail auth or body
 validation do not reach the route and write no row. A request that was retried or failed
 over has one row. Its tokens are the sum of the usage every attempt reported, including
-attempts that failed, so no attempt is dropped or counted twice. `backend` and
-`fallback_used` name the backend that answered. Cost is empty until pricing
+attempts that failed, so no attempt is dropped or counted twice. `backend` names the last
+backend tried, and `fallback_used` is set when the fallback was tried. When the fallback
+also fails, `backend` is the fallback (it was billed) and `status` is the error the client got
+from the primary. Cost is empty until pricing
 exists. Time to first token is set for streamed replies. `partial` is set when a
 stream was cut short by an upstream failure, a client disconnect, or a stalled
 client (ADR 0006).

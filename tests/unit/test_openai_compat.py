@@ -5,7 +5,7 @@ The HTTP layer is httpx.MockTransport, so no network calls.
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -13,6 +13,15 @@ import pytest
 
 from agentgate.backends.openai_compat import OpenAICompatBackend
 from agentgate.core.errors import BackendError
+from agentgate.core.stream import (
+    ErrorEvent,
+    FinishEvent,
+    StreamEvent,
+    TextDelta,
+    ToolCallArgumentsDelta,
+    ToolCallStart,
+    UsageEvent,
+)
 from agentgate.core.types import (
     Message,
     Request,
@@ -20,9 +29,11 @@ from agentgate.core.types import (
     ToolCallPart,
     ToolDefinition,
     ToolResultPart,
+    Usage,
 )
 
 BASE_URL = "http://localhost:11434/v1"
+DONE = b"data: [DONE]\n\n"
 
 
 def _backend(
@@ -191,3 +202,318 @@ def test_malformed_reply_raises_backend_error(reply: dict[str, Any]) -> None:
 
     with pytest.raises(BackendError):
         asyncio.run(backend.complete(Request(model="m", messages=[_user("hi")])))
+
+
+# --- stream ---
+
+
+def _collect(backend: OpenAICompatBackend) -> list[StreamEvent]:
+    async def run() -> list[StreamEvent]:
+        return [event async for event in backend.stream(_STREAM_REQUEST)]
+
+    return asyncio.run(run())
+
+
+_STREAM_REQUEST = Request(model="llama3.1", messages=[_user("hi")])
+
+
+def _sse(*chunks: object) -> bytes:
+    return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode()
+
+
+def _chunk(delta: dict[str, Any] | None = None, finish: str | None = None) -> dict[str, Any]:
+    # OpenAI sends "usage": null on every chunk when usage is requested.
+    choice = {"index": 0, "delta": delta or {}, "finish_reason": finish}
+    return {"id": "chatcmpl-1", "choices": [choice], "usage": None}
+
+
+def _usage_chunk(prompt: int, completion: int) -> dict[str, Any]:
+    usage = {"prompt_tokens": prompt, "completion_tokens": completion}
+    return {"id": "chatcmpl-1", "choices": [], "usage": usage}
+
+
+def _stream_reply(body: bytes) -> Callable[[httpx.Request], httpx.Response]:
+    return lambda request: httpx.Response(200, content=body)
+
+
+def test_stream_text_chunks_become_text_deltas_then_finish() -> None:
+    body = _sse(
+        _chunk({"role": "assistant", "content": ""}),
+        _chunk({"content": "Hel"}),
+        _chunk({"content": "lo"}),
+        _chunk({}, finish="stop"),
+    )
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [
+        TextDelta(text="Hel"),
+        TextDelta(text="lo"),
+        FinishEvent(finish_reason="stop"),
+    ]
+
+
+def test_streamed_tool_call_with_arguments_in_pieces_is_indexed() -> None:
+    start = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather"}}
+    body = _sse(
+        _chunk({"tool_calls": [start]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"city":'}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ' "Ottawa"}'}}]}),
+        _chunk({}, finish="tool_calls"),
+    )
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_1", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments='{"city":'),
+        ToolCallArgumentsDelta(index=0, arguments=' "Ottawa"}'),
+        FinishEvent(finish_reason="tool_calls"),
+    ]
+
+
+def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
+    body = _sse(
+        _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "a"}}]}),
+        _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "b"}}]}),
+        _chunk({"tool_calls": [{"index": 1, "function": {"arguments": "{}"}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _chunk({}, finish="tool_calls"),
+    )
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_a", name="a"),
+        ToolCallStart(index=1, id="call_b", name="b"),
+        ToolCallArgumentsDelta(index=1, arguments="{}"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        FinishEvent(finish_reason="tool_calls"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        {"name": "get_time", "arguments": ""},
+        {"name": "get_time"},
+    ],
+    ids=["empty_string", "omitted"],
+)
+def test_streamed_tool_call_with_no_parameters_gets_an_empty_object(
+    function: dict[str, Any],
+) -> None:
+    start = {"index": 0, "id": "call_1", "type": "function", "function": function}
+    body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish="tool_calls")) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_1", name="get_time"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        FinishEvent(finish_reason="tool_calls"),
+    ]
+
+
+def test_usage_in_last_chunk_comes_before_finish() -> None:
+    body = _sse(_chunk({"content": "hi"}), _chunk({}, finish="stop"), _usage_chunk(9, 4))
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [
+        TextDelta(text="hi"),
+        UsageEvent(usage=Usage(prompt_tokens=9, completion_tokens=4)),
+        FinishEvent(finish_reason="stop"),
+    ]
+
+
+def test_no_usage_from_upstream_means_no_usage_event_and_finish_is_last() -> None:
+    body = _sse(_chunk({"content": "hi"}), _chunk({}, finish="stop"))
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [TextDelta(text="hi"), FinishEvent(finish_reason="stop")]
+
+
+def test_done_marker_ends_the_stream_cleanly_after_finish() -> None:
+    body = _sse(_chunk({}, finish="length")) + DONE + _sse(_chunk({"content": "late"}))
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events == [FinishEvent(finish_reason="length")]
+
+
+def test_stream_without_done_marker_still_ends_cleanly_after_finish() -> None:
+    body = _sse(_chunk({"content": "hi"}), _chunk({}, finish="stop"))
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events == [TextDelta(text="hi"), FinishEvent(finish_reason="stop")]
+
+
+def test_unmapped_finish_reason_becomes_finish_with_no_reason() -> None:
+    body = _sse(_chunk({}, finish="content_filter")) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [FinishEvent(finish_reason=None)]
+
+
+@pytest.mark.parametrize(
+    "error_chunk",
+    [
+        {
+            "id": "chatcmpl-1",
+            "error": {"message": "Provider disconnected", "code": 502},
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}],
+        },
+        _chunk({}, finish="error"),
+    ],
+)
+def test_upstream_error_chunk_becomes_an_error_event_not_a_finish(
+    error_chunk: dict[str, Any],
+) -> None:
+    body = _sse(_chunk({"content": "cut"}), error_chunk, _chunk({}, finish="stop")) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events[0] == TextDelta(text="cut")
+    assert isinstance(events[-1], ErrorEvent)
+    assert "Provider disconnected" not in events[-1].message
+    assert not any(isinstance(event, FinishEvent) for event in events)
+
+
+def test_upstream_closing_without_finish_reason_is_an_error() -> None:
+    body = _sse(_chunk({"content": "cut"}), _usage_chunk(9, 4))
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events[0] == TextDelta(text="cut")
+    assert isinstance(events[-1], ErrorEvent)
+    assert not any(isinstance(event, FinishEvent) for event in events)
+
+
+def test_upstream_429_before_streaming_raises_on_first_event() -> None:
+    backend = _backend(lambda request: httpx.Response(429, json={"error": "slow down"}))
+
+    with pytest.raises(BackendError) as excinfo:
+        _collect(backend)
+
+    assert excinfo.value.status_code == 429
+    assert "slow down" not in str(excinfo.value)
+
+
+def test_connect_failure_before_streaming_raises_backend_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(BackendError):
+        _collect(_backend(handler))
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_error_status_survives_an_unreadable_error_body(status: int) -> None:
+    upstream = _Upstream(then_fail=True)
+
+    with pytest.raises(BackendError) as excinfo:
+        _collect(_backend(lambda request: httpx.Response(status, stream=upstream)))
+
+    assert excinfo.value.status_code == status
+
+
+@pytest.mark.parametrize(
+    "bad_chunk",
+    [
+        b"data: {not json\n\n",
+        b"data: [1]\n\n",
+        _sse({"choices": [{"index": 0}]}),
+        _sse({"choices": [{"index": 0, "delta": {"content": 5}}]}),
+    ],
+)
+def test_malformed_chunk_becomes_an_error_event(bad_chunk: bytes) -> None:
+    body = _sse(_chunk({"content": "a"})) + bad_chunk + _sse(_chunk({}, finish="stop")) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events[0] == TextDelta(text="a")
+    assert [type(event) for event in events] == [TextDelta, ErrorEvent]
+
+
+class _Upstream(httpx.AsyncByteStream):
+    """Sends pieces in order and records whether the connection was closed."""
+
+    def __init__(self, *pieces: bytes, then_fail: bool = False) -> None:
+        self._pieces = pieces
+        self._then_fail = then_fail
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for piece in self._pieces:
+            yield piece
+        if self._then_fail:
+            raise httpx.ReadError("connection reset")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_connection_lost_mid_stream_becomes_an_error_event() -> None:
+    upstream = _Upstream(_sse(_chunk({"content": "a"})), then_fail=True)
+
+    events = _collect(_backend(lambda request: httpx.Response(200, stream=upstream)))
+
+    assert events[0] == TextDelta(text="a")
+    assert isinstance(events[1], ErrorEvent)
+    assert len(events) == 2
+
+
+def test_closing_the_stream_closes_the_upstream_call() -> None:
+    upstream = _Upstream(_sse(_chunk({"content": "a"})), _sse(_chunk({}, finish="stop")) + DONE)
+
+    async def run() -> None:
+        stream = _backend(lambda request: httpx.Response(200, stream=upstream)).stream(
+            _STREAM_REQUEST
+        )
+        assert await anext(stream) == TextDelta(text="a")
+        assert not upstream.closed
+        await stream.aclose()
+        assert upstream.closed
+
+    asyncio.run(run())
+
+
+def test_stream_request_asks_for_sse_and_usage() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=_sse(_chunk({}, finish="stop")) + DONE)
+
+    _collect(_backend(handler))
+
+    body = json.loads(sent[0].content)
+    assert str(sent[0].url) == f"{BASE_URL}/chat/completions"
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+def test_stream_sends_bearer_key_when_configured() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=_sse(_chunk({}, finish="stop")) + DONE)
+
+    _collect(_backend(handler, api_key="sk-test"))
+
+    assert sent[0].headers["authorization"] == "Bearer sk-test"
+
+
+def test_empty_key_sends_no_auth_header_for_ollama() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=_sse(_chunk({}, finish="stop")) + DONE)
+
+    _collect(_backend(handler, api_key=""))
+
+    assert "authorization" not in sent[0].headers

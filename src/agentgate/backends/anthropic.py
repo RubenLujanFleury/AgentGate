@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import httpx
 
+from agentgate.backends.sse import sse_data
 from agentgate.core.errors import BackendError
 from agentgate.core.stream import (
     ErrorEvent,
@@ -117,8 +118,8 @@ class AnthropicBackend:
                         "Upstream returned an error status", status_code=response.status_code
                     )
                 opened = True
-                async for chunk in response.aiter_bytes():
-                    for event in translator.feed(chunk):
+                async for data in sse_data(response.aiter_bytes()):
+                    for event in translator.feed(data):
                         yield event
                         if isinstance(event, FinishEvent):
                             return
@@ -135,27 +136,18 @@ class _StreamTranslator:
     """Turns one stream's Anthropic events into core events. Holds that stream's state."""
 
     def __init__(self) -> None:
-        self._buffer = b""
         self._tools: dict[int, int] = {}  # content block index -> tool call index
         self._tools_with_arguments: set[int] = set()
         self._prompt_tokens: int | None = None
         self._completion_tokens: int | None = None
         self._stop_reason: str | None = None
 
-    def feed(self, chunk: bytes) -> list[StreamEvent]:
-        # Not httpx's aiter_lines: it also splits on U+2028 and U+0085, which JSON text may hold.
-        *lines, self._buffer = (self._buffer + chunk).split(b"\n")
-        events: list[StreamEvent] = []
-        for line in lines:
-            # Anthropic sends each event's JSON on one data line and repeats the event
-            # name inside it, so the other SSE lines carry nothing new.
-            if not line.startswith(b"data:"):
-                continue
-            try:
-                events += self._translate(json.loads(line.removeprefix(b"data:")))
-            except (AttributeError, KeyError, TypeError, ValueError):
-                events.append(ErrorEvent(message="Upstream sent a malformed stream event"))
-        return events
+    def feed(self, data: bytes) -> list[StreamEvent]:
+        # Anthropic repeats each event's name inside its JSON, so the SSE event: lines add nothing.
+        try:
+            return self._translate(json.loads(data))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return [ErrorEvent(message="Upstream sent a malformed stream event")]
 
     def _translate(self, event: Any) -> list[StreamEvent]:
         match event["type"]:

@@ -16,7 +16,6 @@ import pytest
 from agentgate.backends.anthropic import AnthropicBackend
 from agentgate.backends.base import Backend
 from agentgate.backends.fake import FakeBackend
-from agentgate.backends.openai_compat import OpenAICompatBackend
 from agentgate.core.errors import BackendError
 from agentgate.core.stream import (
     ErrorEvent,
@@ -340,11 +339,3 @@ def test_anthropic_connect_failure_raises_before_any_event() -> None:
 
     with pytest.raises(BackendError):
         _collect(_anthropic(handler))
-
-
-# --- OpenAI-compatible adapter ---
-
-
-def test_openai_compat_stream_is_refused_until_it_is_built() -> None:
-    with pytest.raises(BackendError):
-        _collect(OpenAICompatBackend(base_url="http://localhost:11434/v1"))

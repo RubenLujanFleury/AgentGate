@@ -191,16 +191,21 @@ def test_anthropic_disconnect_records_the_tokens_seen_so_far() -> None:
     assert (row.input_tokens, row.output_tokens) == (472, 2)
 
 
-def test_stalled_client_is_cut_and_writes_one_partial_row(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stalled_client_is_cut_and_writes_one_partial_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     # The response's send is bounded by the same stall limit, shortened here for speed.
     monkeypatch.setattr(streaming, "SEND_STALL_SECONDS", 0.05)
     ledger = InMemoryLedger()
     backend = FakeBackend(streams=[[*(TextDelta(text="x") for _ in range(1000)), STOP]])
 
-    _asgi_post(_app(backend, ledger), BODY, stall_at=2)
+    with caplog.at_level(logging.WARNING, logger="agentgate.stream"):
+        _asgi_post(_app(backend, ledger), BODY, stall_at=2)
 
     assert backend.cut_short == 1
     assert [(row.status, row.partial) for row in ledger.rows] == [(499, True)]
+    # The stall warning names the request, as the other stream log lines do.
+    assert f"chatcmpl-{ledger.rows[0].request_id}" in caplog.text
 
 
 def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:

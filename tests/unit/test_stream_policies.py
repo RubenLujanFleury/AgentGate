@@ -11,12 +11,15 @@ import logging
 from collections.abc import MutableMapping
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
+from agentgate.api.openai import streaming
 from agentgate.api.openai.streaming import chat_completion_sse
+from agentgate.backends.anthropic import AnthropicBackend
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta, UsageEvent
@@ -62,12 +65,16 @@ def _client(backend: FakeBackend, ledger: InMemoryLedger) -> TestClient:
 
 
 def _asgi_post(
-    app: FastAPI, body: dict[str, Any], disconnect_at: int | None = None
+    app: FastAPI,
+    body: dict[str, Any],
+    disconnect_at: int | None = None,
+    stall_at: int | None = None,
 ) -> list[MutableMapping[str, Any]]:
     """POST over raw ASGI. The client leaves once body chunk `disconnect_at` is sent (1 = role).
 
-    The spec version is 2.3, the one uvicorn sends, so Starlette cancels the body on disconnect.
-    Returns the messages the app sent.
+    With `stall_at`, the client stays connected but its send never returns from body chunk
+    `stall_at` on. The spec version is 2.3, the one uvicorn sends, so Starlette cancels the body
+    on disconnect. Returns the messages the app sent.
     """
     sent: list[MutableMapping[str, Any]] = []
     gone = asyncio.Event()
@@ -103,6 +110,8 @@ def _asgi_post(
         bodies = sum(1 for m in sent if m["type"] == "http.response.body" and m["body"])
         if disconnect_at is not None and bodies == disconnect_at:
             gone.set()
+        if stall_at is not None and bodies == stall_at:
+            await asyncio.Event().wait()  # the client never reads again
 
     asyncio.run(asyncio.wait_for(app(scope, receive, send), timeout=5))
     return sent
@@ -145,6 +154,52 @@ def test_disconnect_racing_an_upstream_error_records_one_terminal_state(disconne
     _asgi_post(_app(backend, ledger), BODY, disconnect_at=disconnect_at)
 
     assert len(ledger.rows) == 1
+
+
+def _anthropic_sse(*events: dict[str, Any]) -> bytes:
+    return b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def test_anthropic_disconnect_records_the_tokens_seen_so_far() -> None:
+    # A reply cut before message_delta: message_start is the only count upstream sent.
+    sse = _anthropic_sse(
+        {
+            "type": "message_start",
+            "message": {"id": "msg_1", "usage": {"input_tokens": 472, "output_tokens": 2}},
+        },
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        *(
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}
+            for t in "abc"
+        ),
+    )
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, content=sse, headers={"content-type": "text/event-stream"}
+            )
+        )
+    )
+    backend = AnthropicBackend(api_key="k", client=client)
+    ledger = InMemoryLedger()
+
+    _asgi_post(_app(backend, ledger), BODY, disconnect_at=1)
+
+    row = ledger.rows[0]
+    assert (row.status, row.partial) == (499, True)
+    assert (row.input_tokens, row.output_tokens) == (472, 2)
+
+
+def test_stalled_client_is_cut_and_writes_one_partial_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The response's send is bounded by the same stall limit, shortened here for speed.
+    monkeypatch.setattr(streaming, "SEND_STALL_SECONDS", 0.05)
+    ledger = InMemoryLedger()
+    backend = FakeBackend(streams=[[*(TextDelta(text="x") for _ in range(1000)), STOP]])
+
+    _asgi_post(_app(backend, ledger), BODY, stall_at=2)
+
+    assert backend.cut_short == 1
+    assert [(row.status, row.partial) for row in ledger.rows] == [(499, True)]
 
 
 def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
@@ -335,4 +390,3 @@ def test_ledger_write_failure_does_not_cut_the_stream_short(
     assert response.status_code == 200
     assert response.text.endswith("data: [DONE]\n\n")
     assert "ledger" in caplog.text.lower()
-

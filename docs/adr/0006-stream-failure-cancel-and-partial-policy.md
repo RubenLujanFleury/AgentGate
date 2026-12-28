@@ -4,7 +4,7 @@ Status: Accepted
 
 ## Context
 
-A streamed request can end in five ways after the gateway has said yes: the upstream finishes, the upstream fails mid-stream, the upstream stops early without a terminal event, the client disconnects, or the client reads too slowly to keep up. Each one needs a defined status for the client, a defined cleanup for the upstream call, and a defined ledger row. A request that fails before the first event is a different case, because the gateway can still answer with a normal JSON error.
+A streamed request can end in five ways after the gateway has said yes: the upstream finishes, the upstream fails mid-stream, the upstream stops early without a terminal event, the client disconnects, or the client stops reading. Each one needs a defined status for the client, a defined cleanup for the upstream call, and a defined ledger row. A request that fails before the first event is a different case, because the gateway can still answer with a normal JSON error.
 
 The decisions below were fixed before the code (issue #18). Each one states its reason.
 
@@ -23,10 +23,11 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 **Client disconnect.** The writer checks `request.is_disconnected()` before each chunk. A disconnect that Starlette sees first (its body task is cancelled) takes the same path. Either way the backend stream is closed, which closes the upstream HTTP call, and the ledger row gets status 499 and `partial` set. The upstream call is closed on every exit, not only through garbage collection: the response wrapper closes the body when sending stops.
 - Reason: a client that has gone should not keep upstream spend running. 499 is the common code for "client closed request", so the ledger can tell it apart from an upstream failure.
 
-**Slow client.** The writer has a bounded send buffer of 256 events. A pump task moves upstream events into it. When the buffer is full, the pump waits for the writer to take an event. If no slot frees for 10 seconds, the pump closes the upstream call and logs a warning naming the request. The row gets status 499 and `partial` set.
-- Reason for a buffer, not an immediate cut: one upstream read can carry hundreds of small events. A healthy client would otherwise be cut by a burst. The test that found this was an existing 1000-chunk stream.
-- Reason for 10 seconds: a stalled client holds an upstream connection and memory. Ten seconds is a stall, not a slow rate. A send that stays blocked for 10 seconds ends the response.
-- The 256 and 10 seconds are constants in `api/openai/streaming.py`. They are not configurable yet.
+**Slow client.** A send to the client that stays blocked for 10 seconds ends the response. The writer closes the upstream call, and the row gets status 499 and `partial` set. The warning names the request as `chatcmpl-<request id>`, the same id the other stream log lines use.
+- Reason for a limit on one send, not on the whole stream: a healthy client takes each event as it arrives, so a burst of small events from one upstream read is not a stall. The limit is reached only when the client takes nothing for 10 seconds.
+- Reason for 10 seconds: a stalled client holds an upstream connection and memory. Ten seconds is a stall, not a slow rate. A client that is slow but keeps reading is cut only when one send waits this long.
+- No application buffer. The gateway does not read ahead of the client. Events wait in the server's transport buffer, and the writer's send blocks on it.
+- The 10 seconds is the constant `SEND_STALL_SECONDS` in `api/openai/streaming.py`. It is not configurable yet.
 
 **Tokens of a cut stream.** When a stream is cut, the row records the token counts the upstream had reported so far. Anthropic reports counts in `message_start` and cumulatively in `message_delta`, so the latest values are recorded. A cut before `message_start` records no tokens.
 - Reason: the upstream bills the tokens it generated. Recording only the tokens of finished streams would undercount spend. Only figures the upstream reported are recorded. Nothing is estimated.
@@ -60,7 +61,7 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 
 - **Send `[DONE]` after an error, so every stream ends the same way.** Rejected: a cut answer would look complete to the client.
 - **Retry a stream after its first chunk.** Rejected: the client has already received text, and a second answer would not continue it.
-- **Cut a slow client at the first full buffer.** Rejected: one upstream read can fill any small buffer, so a healthy client would be cut by a burst.
+- **Cut a slow client at the first send that blocks.** Rejected: a send can wait a moment on a healthy connection, and a cut then would lose a good answer. The limit is 10 seconds for one send instead.
 - **Record cut streams with zero tokens.** Rejected: that undercounts spend, and a zero would look like a real count.
 - **Estimate the tokens of a cut stream from its text.** Rejected: estimates are not what the upstream billed, and they would look like measured counts.
 - **Fail the whole request when the ledger write fails during a stream.** Rejected for the reason above: the client's answer would depend on storage.
@@ -69,4 +70,4 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 
 - Retries and fallbacks arrive with the resilience layer. Decide then whether a failure before the first event should retry on the same backend, on a fallback, or both.
 - The ledger gets retries (see the note in `storage/postgres.py`). Then the policy for a failed write, streamed or not, can be one rule.
-- Real clients show the 10-second stall or the 256-event buffer is wrong. Make both settings and measure.
+- Real clients show the 10-second stall is wrong. Make it a setting and measure.

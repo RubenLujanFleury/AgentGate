@@ -158,11 +158,11 @@ class _StreamTranslator:
         return events
 
     def partial_usage(self) -> list[StreamEvent]:
-        """The counts seen so far, for a stream that is cut before message_stop.
+        """The counts seen so far, as a usage event. Called on each message_start and message_delta.
 
         Anthropic's counts are cumulative, so the latest ones are the tokens generated so far.
         Empty until both are known: message_start carries both, so this is empty only
-        when the stream was cut before it.
+        when no message_start has been read yet.
         """
         if self._prompt_tokens is None or self._completion_tokens is None:
             return []

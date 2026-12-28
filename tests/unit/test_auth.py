@@ -3,12 +3,14 @@
 Health and version stay open. Missing or wrong keys get a 401 in the OpenAI error envelope.
 """
 
+from collections.abc import AsyncGenerator
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
 from agentgate.config import Settings
+from agentgate.core.stream import StreamEvent
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 
 GATEWAY_KEY = "gw-test-key"
@@ -34,6 +36,9 @@ class _Backend:
             finish_reason="stop",
             usage=Usage(prompt_tokens=1, completion_tokens=1),
         )
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        raise NotImplementedError
 
 
 def _client(headers: dict[str, str] | None = None) -> TestClient:

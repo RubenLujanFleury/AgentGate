@@ -5,11 +5,13 @@ Each provider differs only in base URL and key. Ollama needs no key.
 
 import json
 import time
+from collections.abc import AsyncGenerator
 from typing import Literal
 
 import httpx
 
 from agentgate.core.errors import BackendError
+from agentgate.core.stream import StreamEvent
 from agentgate.core.types import (
     Message,
     Part,
@@ -69,6 +71,10 @@ class OpenAICompatBackend:
         except ValueError:
             raise BackendError("Upstream reply was not JSON") from None
         return _from_reply(reply, request.model)
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        """Not built yet. Present so this adapter still satisfies the Backend protocol."""
+        raise BackendError("Streaming is not supported by this backend yet")
 
 
 def _to_payload(request: Request) -> dict[str, object]:

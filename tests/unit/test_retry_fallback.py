@@ -7,7 +7,7 @@ Retry waits are stubbed by tests/conftest.py. A test that checks a wait records 
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -30,7 +30,7 @@ from agentgate.core.stream import (
 )
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 from agentgate.resilience import retry
-from agentgate.storage.ledger import InMemoryLedger
+from agentgate.storage.ledger import InMemoryLedger, LedgerRow
 
 MODEL = "claude-haiku-5-5"
 GATEWAY_KEY = "gw-test-key"
@@ -471,6 +471,50 @@ def test_usage_of_an_unusable_200_is_added_to_the_row(name: str) -> None:
 
     assert response.status_code == 200
     assert [(r.input_tokens, r.output_tokens) for r in ledger.rows] == [(13, 7)]
+
+
+# --- usage before a cancel, before the first content event ---
+
+
+class _UsageThenStall:
+    """A backend that reports usage, then waits. It never sends content."""
+
+    name = "stalled"
+    supports_tools = True
+
+    def __init__(self) -> None:
+        self.reported = asyncio.Event()
+
+    async def complete(self, request: Request) -> Response:
+        raise NotImplementedError
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        return self._events()
+
+    async def _events(self) -> AsyncGenerator[StreamEvent, None]:
+        yield _usage(10, 5)
+        self.reported.set()
+        await asyncio.Event().wait()  # the request is cancelled here
+        yield TextDelta(text="never sent")
+
+
+async def _cancel_after_usage() -> list[LedgerRow]:
+    ledger = InMemoryLedger()
+    backend = _UsageThenStall()
+    app = create_app(SETTINGS, backend, served_models=(MODEL,), ledger=ledger)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        call = asyncio.create_task(c.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH))
+        await backend.reported.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    return ledger.rows
+
+
+def test_usage_reported_before_a_cancel_is_recorded() -> None:
+    rows = asyncio.run(_cancel_after_usage())
+
+    assert [(r.input_tokens, r.output_tokens) for r in rows] == [(10, 5)]
 
 
 # --- adapters pass Retry-After through ---

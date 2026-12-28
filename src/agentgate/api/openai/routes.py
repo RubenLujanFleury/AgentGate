@@ -115,8 +115,9 @@ def openai_router(
                     if first.timeout:
                         raise BackendTimeout(first.message)
                     raise BackendError(first.message)
-            except BackendError:
-                # This attempt failed, but it was still billed. Its usage joins the row.
+            except BaseException:
+                # This attempt failed, or the request was cancelled, but the usage reported so
+                # far was still billed. It joins the row.
                 failed_usage = _sum_usage(failed_usage, attempt_usage)
                 raise
             if isinstance(first, TextDelta | ToolCallStart):

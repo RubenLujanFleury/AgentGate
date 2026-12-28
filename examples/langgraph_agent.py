@@ -7,6 +7,11 @@ run it. Start the gateway first, then:
 
 GATEWAY_API_KEY must be set in the environment. To load it from .env in Git Bash, run
 `set -a; . ./.env; set +a` first. GATEWAY_URL defaults to http://127.0.0.1:8000/v1.
+
+MODEL sets the model name sent to the gateway. It defaults to claude-haiku-5-5. The gateway serves
+only the names in its SERVED_MODELS, so for the Ollama backend set MODEL to a model it serves:
+
+    MODEL=llama3.2:1b uv run python examples/langgraph_agent.py "What is the weather in Lisbon?"
 """
 
 import os
@@ -17,8 +22,6 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
-
-MODEL = "claude-haiku-5-5"
 
 
 @tool
@@ -35,7 +38,7 @@ def main() -> None:
         sys.exit("GATEWAY_API_KEY is not set. See the module docstring.")
 
     model = ChatOpenAI(
-        model=MODEL,
+        model=os.environ.get("MODEL", "claude-haiku-5-5"),
         base_url=os.environ.get("GATEWAY_URL", "http://127.0.0.1:8000/v1"),
         api_key=SecretStr(key),
     )

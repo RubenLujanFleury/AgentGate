@@ -131,6 +131,7 @@ class _ChunkTranslator:
 
     def __init__(self) -> None:
         self._started: set[int] = set()
+        self._with_arguments: set[int] = set()
 
     def feed(self, data: bytes) -> list[StreamEvent]:
         try:
@@ -169,9 +170,17 @@ class _ChunkTranslator:
                 self._started.add(index)
                 events.append(ToolCallStart(index=index, id=call["id"], name=function["name"]))
             if function.get("arguments"):
+                self._with_arguments.add(index)
                 events.append(ToolCallArgumentsDelta(index=index, arguments=function["arguments"]))
         if choice.get("finish_reason") is not None:
-            events.append(FinishEvent(finish_reason=_FINISH_REASONS.get(choice["finish_reason"])))
+            reason = _FINISH_REASONS.get(choice["finish_reason"])
+            if reason == "tool_calls":
+                # A tool that takes no input streams no JSON at all. Same as complete().
+                events += [
+                    ToolCallArgumentsDelta(index=index, arguments="{}")
+                    for index in sorted(self._started - self._with_arguments)
+                ]
+            events.append(FinishEvent(finish_reason=reason))
         return events
 
 

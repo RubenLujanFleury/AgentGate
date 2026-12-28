@@ -292,6 +292,29 @@ def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "function",
+    [
+        {"name": "get_time", "arguments": ""},
+        {"name": "get_time"},
+    ],
+    ids=["empty_string", "omitted"],
+)
+def test_streamed_tool_call_with_no_parameters_gets_an_empty_object(
+    function: dict[str, Any],
+) -> None:
+    start = {"index": 0, "id": "call_1", "type": "function", "function": function}
+    body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish="tool_calls")) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_1", name="get_time"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        FinishEvent(finish_reason="tool_calls"),
+    ]
+
+
 def test_usage_in_last_chunk_comes_before_finish() -> None:
     body = _sse(_chunk({"content": "hi"}), _chunk({}, finish="stop"), _usage_chunk(9, 4))
 

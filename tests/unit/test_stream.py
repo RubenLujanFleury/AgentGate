@@ -33,6 +33,7 @@ REQUEST = Request(model="m", messages=[Message(role="user", parts=[TextPart(text
 # Copied from the tool-use example in Anthropic's streaming docs, with some text deltas cut.
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "anthropic_stream_tool_use.sse"
 FIXTURE_EVENTS: list[StreamEvent] = [
+    UsageEvent(usage=Usage(prompt_tokens=472, completion_tokens=2)),  # message_start
     TextDelta(text="Okay"),
     TextDelta(text=","),
     TextDelta(text=" let"),
@@ -97,6 +98,8 @@ def _message_delta(stop_reason: str) -> dict[str, Any]:
 
 
 USAGE = UsageEvent(usage=Usage(prompt_tokens=3, completion_tokens=9))
+# What START reports: message_start carries the input count and the first output count.
+SEEN = UsageEvent(usage=Usage(prompt_tokens=3, completion_tokens=1))
 
 
 # --- fake backend ---
@@ -180,6 +183,7 @@ def test_anthropic_interleaved_tool_calls_keep_their_own_indices() -> None:
     )
 
     assert _collect(backend) == [
+        SEEN,
         TextDelta(text="Checking."),
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
         ToolCallStart(index=1, id="toolu_b", name="get_weather"),
@@ -198,9 +202,10 @@ def test_anthropic_tool_call_without_arguments_gets_an_empty_object() -> None:
     )
 
     assert _collect(backend) == [
+        SEEN,
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
-        ToolCallArgumentsDelta(index=0, arguments="{}"),
         USAGE,
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
         FinishEvent(finish_reason="tool_calls"),
     ]
 
@@ -209,6 +214,7 @@ def test_anthropic_truncated_tool_call_does_not_get_made_up_arguments() -> None:
     backend = _replay(START, _tool_start(0, "toolu_a"), _message_delta("max_tokens"), STOP)
 
     assert _collect(backend) == [
+        SEEN,
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
         USAGE,
         FinishEvent(finish_reason="length"),
@@ -227,7 +233,12 @@ def test_anthropic_unknown_events_and_thinking_are_ignored() -> None:
         STOP,
     )
 
-    assert _collect(backend) == [TextDelta(text="hi"), USAGE, FinishEvent(finish_reason="stop")]
+    assert _collect(backend) == [
+        SEEN,
+        TextDelta(text="hi"),
+        USAGE,
+        FinishEvent(finish_reason="stop"),
+    ]
 
 
 @pytest.mark.parametrize("events", [[], [START, _text("cut")], [_message_delta("end_turn")]])
@@ -246,10 +257,11 @@ def test_anthropic_error_event_ends_the_stream_and_is_only_logged(
     with caplog.at_level("WARNING", logger="agentgate.backends.anthropic"):
         events = _collect(_replay(START, _text("a"), error, _text("b"), STOP))
 
-    assert events[0] == TextDelta(text="a")
-    assert isinstance(events[1], ErrorEvent)
-    assert len(events) == 2
-    assert "Overloaded" not in events[1].message
+    # The usage seen at message_start comes first (ADR 0006); the error ends the stream.
+    assert events[:2] == [SEEN, TextDelta(text="a")]
+    assert isinstance(events[2], ErrorEvent)
+    assert len(events) == 3
+    assert "Overloaded" not in events[2].message
     assert "overloaded_error: Overloaded" in caplog.text
 
 
@@ -269,6 +281,19 @@ def test_anthropic_malformed_event_becomes_an_error_event(body: bytes) -> None:
         _anthropic(lambda request: httpx.Response(200, content=_sse(START) + body + _sse(STOP)))
     )
 
+    assert [type(event) for event in events] == [UsageEvent, ErrorEvent]
+
+
+def test_anthropic_malformed_token_count_becomes_an_error_event() -> None:
+    bad_start = {
+        "type": "message_start",
+        "message": {"usage": {"input_tokens": "x", "output_tokens": 1}},
+    }
+
+    events = _collect(
+        _anthropic(lambda request: httpx.Response(200, content=_sse(bad_start) + _sse(STOP)))
+    )
+
     assert [type(event) for event in events] == [ErrorEvent]
 
 
@@ -284,7 +309,7 @@ def test_anthropic_event_split_across_chunks_with_unicode_line_breaks_is_kept_wh
 
     events = _collect(_anthropic(lambda request: httpx.Response(200, content=one_byte_at_a_time())))
 
-    assert events == [TextDelta(text=text), USAGE, FinishEvent(finish_reason="stop")]
+    assert events == [SEEN, TextDelta(text=text), USAGE, FinishEvent(finish_reason="stop")]
 
 
 class _Upstream(httpx.AsyncByteStream):
@@ -303,9 +328,9 @@ class _Upstream(httpx.AsyncByteStream):
 def test_anthropic_connection_lost_mid_stream_becomes_an_error_event() -> None:
     events = _collect(_anthropic(lambda request: httpx.Response(200, stream=_Upstream())))
 
-    assert events[0] == TextDelta(text="a")
-    assert isinstance(events[1], ErrorEvent)
-    assert len(events) == 2
+    assert events[:2] == [SEEN, TextDelta(text="a")]
+    assert isinstance(events[2], ErrorEvent)
+    assert len(events) == 3
 
 
 def test_closing_the_stream_closes_the_upstream_response() -> None:
@@ -313,6 +338,7 @@ def test_closing_the_stream_closes_the_upstream_response() -> None:
 
     async def run() -> None:
         stream = _anthropic(lambda request: httpx.Response(200, stream=upstream)).stream(REQUEST)
+        assert await anext(stream) == SEEN
         assert await anext(stream) == TextDelta(text="a")
         assert not upstream.closed
         await stream.aclose()

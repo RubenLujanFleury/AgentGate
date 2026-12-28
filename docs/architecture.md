@@ -1,8 +1,9 @@
 # Architecture
 
-Status: Week 2. The OpenAI-format edge, the internal core types, the Anthropic
-backend, and the request ledger exist. Routing, streaming, tools, and the
-Anthropic-format edge come in later weeks.
+Status: current through the stream policies. The OpenAI-format edge, the internal
+core types, the Anthropic backend, the request ledger, and streaming (with its
+failure and cancel policy) exist. Routing, retries, tools, and the Anthropic-format
+edge come in later changes.
 
 The full design is in `Planning Docs/gateway-plan.md` (section 3, architecture)
 and the module-by-module allowed-imports table in section 6B. The import rules
@@ -43,13 +44,17 @@ failures return 502.
 One `LedgerRow` per chat request, stored in Postgres (`storage/postgres.py`,
 schema in `storage/migrations/0001_ledger.sql`). The app uses the Postgres
 ledger; the in-memory ledger is for tests. Requests that fail auth or body
-validation do not reach the route and write no row. Cost and time to first
-token are empty until pricing and streaming exist.
+validation do not reach the route and write no row. Cost is empty until pricing
+exists. Time to first token is set for streamed replies. `partial` is set when a
+stream was cut short by an upstream failure, a client disconnect, or a stalled
+client (ADR 0006).
 
 ## Decisions
 
 - ADR 0002: httpx for upstream model calls.
 - ADR 0003: OpenAI chat completions as the primary ingress.
 - ADR 0004: a static gateway API key, to be replaced by per-key auth in Week 7.
+- ADR 0005: streams are normalized to core events, then written as OpenAI SSE.
+- ADR 0006: mid-stream failure, client disconnect, slow client, and partial usage policy.
 
 Updated each week; the final version lands in Week 12.

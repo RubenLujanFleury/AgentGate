@@ -4,6 +4,7 @@ Per gateway-plan.md section 6B (seams to test with fakes). It satisfies the
 Backend protocol in backends/base.py structurally.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator
 
 from agentgate.core.stream import StreamEvent, end_with_terminal
@@ -18,6 +19,9 @@ class FakeBackend:
     - Each complete() call returns the next scripted response.
     - Each stream() call replays the next scripted stream. A scripted stream may be
       empty or have no finish event, to test what the caller sees then.
+    - Each event waits one loop turn, as a network read would, so a consumer can cancel
+      mid-stream. `cut_short` counts streams closed before their script ran out, which is
+      how a test sees that the upstream call was cancelled.
     - The request is not used to choose the response. ASSUMED: request is
       accepted and ignored, because the fake only replays the script.
     - Makes no network calls.
@@ -42,6 +46,7 @@ class FakeBackend:
             raise ValueError("Did not receive a response")
         self.script = script or []
         self.streams = streams or []
+        self.cut_short = 0
 
     async def complete(self, request: Request) -> Response:
         if not self.script:
@@ -51,9 +56,14 @@ class FakeBackend:
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         if not self.streams:
             raise RuntimeError("Unable to stream request")
-        return end_with_terminal(_replay(self.streams.pop(0)))
+        return end_with_terminal(self._replay(self.streams.pop(0)))
 
-
-async def _replay(events: list[StreamEvent]) -> AsyncGenerator[StreamEvent, None]:
-    for event in events:
-        yield event
+    async def _replay(self, events: list[StreamEvent]) -> AsyncGenerator[StreamEvent, None]:
+        remaining = list(events)
+        try:
+            while remaining:
+                await asyncio.sleep(0)
+                yield remaining.pop(0)
+        finally:
+            if remaining:
+                self.cut_short += 1

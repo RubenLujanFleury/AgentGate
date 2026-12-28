@@ -149,10 +149,23 @@ class _StreamTranslator:
         except (AttributeError, KeyError, TypeError, ValueError):
             return [ErrorEvent(message="Upstream sent a malformed stream event")]
 
+    def partial_usage(self) -> list[StreamEvent]:
+        """The counts seen so far, as a usage event. Called on each message_start and message_delta.
+
+        Anthropic's counts are cumulative, so the latest ones are the tokens generated so far.
+        Empty until both are known: message_start carries both, so this is empty only
+        when no message_start has been read yet.
+        """
+        if self._prompt_tokens is None or self._completion_tokens is None:
+            return []
+        usage = Usage(prompt_tokens=self._prompt_tokens, completion_tokens=self._completion_tokens)
+        return [UsageEvent(usage=usage)]
+
     def _translate(self, event: Any) -> list[StreamEvent]:
         match event["type"]:
             case "message_start":
                 self._read_usage(event["message"])
+                return self.partial_usage()
             case "content_block_start" if event["content_block"]["type"] == "tool_use":
                 block = event["content_block"]
                 index = self._tools[event["index"]] = len(self._tools)
@@ -162,6 +175,7 @@ class _StreamTranslator:
             case "message_delta":
                 self._read_usage(event)
                 self._stop_reason = event["delta"].get("stop_reason")
+                return self.partial_usage()
             case "message_stop":
                 return self._finish()
             case "error":
@@ -196,11 +210,6 @@ class _StreamTranslator:
                 for index in self._tools.values()
                 if index not in self._tools_with_arguments
             ]
-        if self._prompt_tokens is not None and self._completion_tokens is not None:
-            usage = Usage(
-                prompt_tokens=self._prompt_tokens, completion_tokens=self._completion_tokens
-            )
-            events.append(UsageEvent(usage=usage))
         return [*events, FinishEvent(finish_reason=reason)]
 
 

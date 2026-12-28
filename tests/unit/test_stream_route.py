@@ -56,6 +56,7 @@ class _RefusingBackend:
     """Fails before the stream opens, like an adapter whose upstream answers with an error."""
 
     name = "fake"
+    supports_tools = True
 
     def __init__(self, error: BackendError) -> None:
         self._error = error
@@ -288,7 +289,8 @@ def test_invalid_streaming_request_is_a_json_400(field: str, value: object) -> N
         (_RefusingBackend(BackendError("slow down", status_code=429)), 429),
         (_RefusingBackend(BackendError("connection reset")), 502),
         (OpenAICompatBackend(base_url="http://unused"), 502),
-        (FakeBackend(streams=[[ErrorEvent(message="broke at once")]]), 502),
+        # One failure per attempt, so the retries run out and the last one is the answer.
+        (FakeBackend(streams=[[ErrorEvent(message="broke at once")]] * 3), 502),
     ],
 )
 def test_failure_before_the_first_chunk_is_a_json_error(backend: Backend, status: int) -> None:

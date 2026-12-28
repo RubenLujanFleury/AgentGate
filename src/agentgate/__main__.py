@@ -11,7 +11,7 @@ import os
 import uvicorn
 
 from agentgate.api.app import create_app
-from agentgate.backends.registry import build_backend
+from agentgate.backends.registry import build_backend, build_fallback
 from agentgate.config import load_settings
 from agentgate.storage.postgres import PostgresLedger
 
@@ -30,6 +30,7 @@ def main() -> None:
         build_backend(settings),
         served_models=settings.served_models,
         ledger=PostgresLedger(settings.database_url),
+        fallback=build_fallback(settings),
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")
 

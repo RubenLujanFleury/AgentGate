@@ -1,0 +1,87 @@
+"""Retry and fallback before the first chunk (ADR 0006, issue #27).
+
+The route calls `Attempts.run` for the upstream call. Nothing reaches the client until the
+call returns, so a failure inside `run` can still become a JSON error. Once a stream has
+sent its first content event, the route stops using this module.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+
+from agentgate.backends.base import Backend
+from agentgate.core.errors import BackendError
+from agentgate.core.types import Request
+
+logger = logging.getLogger("agentgate.resilience")
+
+# Tries per backend, the first try included. A backend that keeps failing is given up on, and
+# the next backend in the list is tried.
+MAX_ATTEMPTS = 3
+# The longest wait before a retry that the gateway will take. A longer Retry-After ends retries
+# on that backend, and the fallback is tried.
+RETRY_BUDGET_SECONDS = 5.0
+# The wait before a retry when the upstream sent no Retry-After.
+RETRY_BACKOFF_SECONDS = 1.0
+
+
+def is_retryable(error: BackendError) -> bool:
+    """A failure that may pass: no HTTP status (dropped or timed out), 429, or a 5xx."""
+    status = error.status_code
+    return status is None or status == 429 or status >= 500
+
+
+async def _pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+class Attempts:
+    """Runs one request against the backends in order, until one answers.
+
+    Contract:
+    - A retryable BackendError gets another try on the same backend, up to MAX_ATTEMPTS.
+    - When a backend's tries run out, or its Retry-After is longer than RETRY_BUDGET_SECONDS,
+      the next backend is tried. A fallback that cannot take the request's tools is skipped.
+    - A BackendError that is not retryable is raised at once, with no fallback.
+    - When every backend has failed, the last BackendError is raised.
+    - `index` is the position of the backend that ran last. The ledger reads it.
+
+    ponytail: one attempt count and one wait budget for every backend. Per-backend policy
+    is a later change, with routing.
+    """
+
+    index: int = 0
+
+    def __init__(self, backends: Sequence[Backend]) -> None:
+        self._backends = backends
+
+    async def run[T](self, request: Request, call: Callable[[Backend], Awaitable[T]]) -> T:
+        last: BackendError | None = None
+        for index, backend in enumerate(self._backends):
+            if index > 0 and request.tools and not backend.supports_tools:
+                logger.warning("fallback %s skipped: it cannot take tools", backend.name)
+                continue
+            self.index = index
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                try:
+                    return await call(backend)
+                except BackendError as exc:
+                    if not is_retryable(exc):
+                        raise
+                    last = exc
+                    if attempt == MAX_ATTEMPTS:
+                        break
+                    wait = RETRY_BACKOFF_SECONDS if exc.retry_after is None else exc.retry_after
+                    if wait > RETRY_BUDGET_SECONDS:
+                        break
+                    logger.warning(
+                        "upstream %s failed status=%s, retry %d of %d in %.1f s",
+                        backend.name,
+                        exc.status_code,
+                        attempt,
+                        MAX_ATTEMPTS - 1,
+                        wait,
+                    )
+                    await _pause(wait)
+        assert last is not None  # the first backend always gets one attempt
+        raise last

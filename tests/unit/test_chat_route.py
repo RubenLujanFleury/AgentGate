@@ -40,6 +40,7 @@ def _reply() -> Response:
 
 class _RecordingBackend:
     name = "fake"
+    supports_tools = True
 
     def __init__(self, error: BackendError | None = None) -> None:
         self.requests: list[Request] = []

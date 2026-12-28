@@ -7,6 +7,7 @@ Backend protocol in backends/base.py structurally.
 import asyncio
 from collections.abc import AsyncGenerator
 
+from agentgate.core.errors import BackendError
 from agentgate.core.stream import StreamEvent, end_with_terminal
 from agentgate.core.types import Request, Response
 
@@ -19,6 +20,11 @@ class FakeBackend:
     - Each complete() call returns the next scripted response.
     - Each stream() call replays the next scripted stream. A scripted stream may be
       empty or have no finish event, to test what the caller sees then.
+    - A BackendError in the script or in the streams is raised in place of a reply, so a
+      test can script a failure for one attempt. A stream entry that is a BackendError fails
+      on its first read, as an adapter does when upstream refuses the request.
+    - `name` and `supports_tools` come from the constructor, so a test can build a fallback
+      that cannot take tools.
     - Each event waits one loop turn, as a network read would, so a consumer can cancel
       mid-stream. `cut_short` counts streams closed before their script ran out, which is
       how a test sees that the upstream call was cancelled.
@@ -39,24 +45,40 @@ class FakeBackend:
 
     def __init__(
         self,
-        script: list[Response] | None = None,
-        streams: list[list[StreamEvent]] | None = None,
+        script: list[Response | BackendError] | None = None,
+        streams: list[list[StreamEvent] | BackendError] | None = None,
+        *,
+        name: str = "fake",
+        supports_tools: bool = True,
     ) -> None:
         if not script and not streams:
             raise ValueError("Did not receive a response")
         self.script = script or []
         self.streams = streams or []
+        self.name = name
+        self.supports_tools = supports_tools
         self.cut_short = 0
 
     async def complete(self, request: Request) -> Response:
         if not self.script:
             raise RuntimeError("Unable to complete request")
-        return self.script.pop(0)
+        item = self.script.pop(0)
+        if isinstance(item, BackendError):
+            raise item
+        return item
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         if not self.streams:
             raise RuntimeError("Unable to stream request")
-        return end_with_terminal(self._replay(self.streams.pop(0)))
+        item = self.streams.pop(0)
+        if isinstance(item, BackendError):
+            return self._refuse(item)
+        return end_with_terminal(self._replay(item))
+
+    async def _refuse(self, error: BackendError) -> AsyncGenerator[StreamEvent, None]:
+        # Like an adapter whose upstream answers with an error: it fails on the first read.
+        raise error
+        yield  # makes this an async generator
 
     async def _replay(self, events: list[StreamEvent]) -> AsyncGenerator[StreamEvent, None]:
         remaining = list(events)

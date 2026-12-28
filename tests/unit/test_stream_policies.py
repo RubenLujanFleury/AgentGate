@@ -332,7 +332,8 @@ def test_time_to_first_token_is_recorded_for_a_stream() -> None:
 def test_failure_before_the_first_chunk_has_no_first_token_time() -> None:
     ledger = InMemoryLedger()
 
-    _client(FakeBackend(streams=[[ErrorEvent(message="broke at once")]]), ledger).post(
+    # One failure per attempt, so the retries run out and the last one is the answer.
+    _client(FakeBackend(streams=[[ErrorEvent(message="broke at once")]] * 3), ledger).post(
         "/v1/chat/completions", json=BODY
     )
 

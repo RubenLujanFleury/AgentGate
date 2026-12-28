@@ -26,6 +26,7 @@ BODY: dict[str, Any] = {"model": MODEL, "messages": [{"role": "user", "content":
 
 class _Backend:
     name = "fake"
+    supports_tools = True
 
     async def complete(self, request: Request) -> Response:
         return Response(

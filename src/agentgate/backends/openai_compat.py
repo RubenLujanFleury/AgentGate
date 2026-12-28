@@ -11,7 +11,7 @@ from typing import Any, Literal
 import httpx
 
 from agentgate.backends.sse import sse_data
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, retry_after_seconds
 from agentgate.core.stream import (
     ErrorEvent,
     FinishEvent,
@@ -44,6 +44,7 @@ class OpenAICompatBackend:
     """Calls any endpoint that speaks POST {base_url}/chat/completions."""
 
     name = "openai_compat"
+    supports_tools = True
 
     def __init__(
         self,
@@ -73,7 +74,9 @@ class OpenAICompatBackend:
 
         if not 200 <= response.status_code < 300:
             raise BackendError(
-                "Upstream returned an error status", status_code=response.status_code
+                "Upstream returned an error status",
+                status_code=response.status_code,
+                retry_after=retry_after_seconds(response.headers.get("retry-after")),
             )
         try:
             reply = response.json()
@@ -104,7 +107,9 @@ class OpenAICompatBackend:
             ) as response:
                 if not 200 <= response.status_code < 300:
                     raise BackendError(
-                        "Upstream returned an error status", status_code=response.status_code
+                        "Upstream returned an error status",
+                        status_code=response.status_code,
+                        retry_after=retry_after_seconds(response.headers.get("retry-after")),
                     )
                 opened = True
                 async for data in sse_data(response.aiter_bytes()):

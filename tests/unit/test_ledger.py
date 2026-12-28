@@ -29,6 +29,7 @@ BODY: dict[str, Any] = {"model": MODEL, "messages": [{"role": "user", "content":
 
 class _Backend:
     name = "fake"
+    supports_tools = True
 
     def __init__(self, error: BackendError | None = None) -> None:
         self._error = error

@@ -2,13 +2,31 @@
 
 
 class BackendError(Exception):
-    """An upstream model call failed. `status_code` is None when there was no HTTP status."""
+    """An upstream model call failed. `status_code` is None when there was no HTTP status.
+
+    `retry_after` is the upstream's Retry-After in seconds, when it sent one as a number.
+    """
 
     status_code: int | None
+    retry_after: float | None
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None = None, retry_after: float | None = None
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    """Parse a Retry-After header. Only the seconds form is read; a date or junk gives None.
+
+    ponytail: the HTTP-date form is not read, so it falls back to the retry backoff. Add it
+    when an upstream sends dates in practice.
+    """
+    if value is None or not value.strip().isascii() or not value.strip().isdigit():
+        return None
+    return float(value.strip())
 
 
 class RequestRejected(Exception):

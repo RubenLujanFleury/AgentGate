@@ -1,0 +1,340 @@
+"""Specs for retry and fallback before the first chunk (issue #27, ADR 0006).
+
+Run: uv run pytest tests/unit/test_retry_fallback.py -q
+Backends are the scripted fake, and the adapters over httpx's mock transport. No network calls.
+Retry waits are stubbed by tests/conftest.py. A test that checks a wait records it instead.
+"""
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from agentgate.api.app import create_app
+from agentgate.backends.anthropic import AnthropicBackend
+from agentgate.backends.fake import FakeBackend
+from agentgate.backends.openai_compat import OpenAICompatBackend
+from agentgate.config import Settings
+from agentgate.core.errors import BackendError, retry_after_seconds
+from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta
+from agentgate.core.types import Message, Request, Response, TextPart, Usage
+from agentgate.resilience import retry
+from agentgate.storage.ledger import InMemoryLedger
+
+MODEL = "claude-haiku-5-5"
+GATEWAY_KEY = "gw-test-key"
+AUTH = {"Authorization": f"Bearer {GATEWAY_KEY}"}
+SETTINGS = Settings(
+    commit_hash="abc1234",
+    database_url="postgresql://unused",
+    anthropic_api_key="k",
+    gateway_api_key=GATEWAY_KEY,
+)
+STREAM_BODY: dict[str, Any] = {
+    "model": MODEL,
+    "messages": [{"role": "user", "content": "hi"}],
+    "stream": True,
+}
+PLAIN_BODY: dict[str, Any] = {**STREAM_BODY, "stream": False}
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        },
+    }
+]
+REQUEST = Request(model=MODEL, messages=[Message(role="user", parts=[TextPart(text="hi")])])
+GOOD: list[StreamEvent] = [
+    TextDelta(text="hel"),
+    TextDelta(text="lo"),
+    FinishEvent(finish_reason="stop"),
+]
+
+
+def down(status: int | None = 503, retry_after: float | None = None) -> BackendError:
+    return BackendError("upstream failed", status_code=status, retry_after=retry_after)
+
+
+def _reply() -> Response:
+    return Response(
+        id="msg_1",
+        model=MODEL,
+        created=0,
+        message=Message(role="assistant", parts=[TextPart(text="hello")]),
+        finish_reason="stop",
+        usage=Usage(prompt_tokens=3, completion_tokens=2),
+    )
+
+
+def _client(
+    primary: FakeBackend, fallback: FakeBackend | None = None, ledger: InMemoryLedger | None = None
+) -> TestClient:
+    app = create_app(
+        SETTINGS,
+        primary,
+        served_models=(MODEL,),
+        ledger=ledger or InMemoryLedger(),
+        fallback=fallback,
+    )
+    return TestClient(app, headers=AUTH)
+
+
+def _content(response: Any) -> str:
+    """The streamed text, joined from the content deltas of a clean stream."""
+    *chunks, done = response.text.split("\n\n")
+    assert done == ""
+    assert response.text.endswith("data: [DONE]\n\n")
+    texts = [json.loads(c.removeprefix("data: "))["choices"][0]["delta"] for c in chunks[:-1]]
+    return "".join(delta.get("content") or "" for delta in texts)
+
+
+def _record_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(retry, "_pause", record)
+    return waits
+
+
+# --- before the first chunk: streamed ---
+
+
+def test_a_failure_before_the_first_chunk_is_retried_into_a_clean_stream() -> None:
+    backend = FakeBackend(streams=[down(503), GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 200
+    assert _content(response) == "hello"
+    assert backend.streams == []
+
+
+def test_retry_limit_returns_the_last_upstream_status_as_json() -> None:
+    # Four scripted failures, three attempts: the last status is 503, and 504 is never opened.
+    backend = FakeBackend(streams=[down(500), down(502), down(503), down(504)])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.json()["error"]["type"] == "api_error"
+    assert len(backend.streams) == 1
+
+
+def test_a_429_with_retry_after_waits_that_long_before_the_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _record_waits(monkeypatch)
+    backend = FakeBackend(streams=[down(429, retry_after=2), GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert _content(response) == "hello"
+    assert waits == [2.0]
+
+
+def test_a_retry_after_longer_than_the_budget_stops_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _record_waits(monkeypatch)
+    backend = FakeBackend(streams=[down(429, retry_after=retry.RETRY_BUDGET_SECONDS + 1), GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 429
+    assert waits == []
+    assert len(backend.streams) == 1  # the retry was never opened
+
+
+def test_a_failure_with_no_status_is_retried() -> None:
+    backend = FakeBackend(streams=[BackendError("connection reset"), GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert _content(response) == "hello"
+
+
+def test_an_error_event_before_the_first_chunk_is_retried() -> None:
+    backend = FakeBackend(streams=[[ErrorEvent(message="broke at once")], GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert _content(response) == "hello"
+
+
+def test_a_client_error_is_not_retried() -> None:
+    backend = FakeBackend(streams=[down(401), GOOD])
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 401
+    assert len(backend.streams) == 1
+
+
+def test_a_failure_after_the_first_chunk_is_never_retried() -> None:
+    backend = FakeBackend(
+        streams=[[TextDelta(text="hel"), ErrorEvent(message="upstream broke")], GOOD]
+    )
+
+    response = _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 200
+    assert "data: [DONE]" not in response.text
+    assert response.text.count('"content":"hel"') == 1
+    assert len(backend.streams) == 1  # the second scripted stream was never opened
+
+
+# --- before the first chunk: not streamed ---
+
+
+def test_a_failure_of_a_plain_call_is_retried() -> None:
+    backend = FakeBackend(script=[down(503), _reply()])
+
+    response = _client(backend).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "hello"
+
+
+def test_retry_limit_on_a_plain_call_returns_the_last_status() -> None:
+    backend = FakeBackend(script=[down(500), down(502), down(503), down(504), _reply()])
+
+    response = _client(backend).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 503
+    assert len(backend.script) == 2
+
+
+# --- fallback ---
+
+
+def test_fallback_answers_when_the_primary_keeps_failing() -> None:
+    primary = FakeBackend(streams=[down(503), down(503), down(503)], name="primary")
+    fallback = FakeBackend(streams=[GOOD], name="fallback")
+    ledger = InMemoryLedger()
+
+    response = _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 200
+    assert _content(response) == "hello"
+    assert [(row.backend, row.status, row.fallback_used) for row in ledger.rows] == [
+        ("fallback", 200, True)
+    ]
+
+
+def test_a_request_the_primary_answers_on_retry_does_not_use_the_fallback() -> None:
+    primary = FakeBackend(streams=[down(503), GOOD], name="primary")
+    fallback = FakeBackend(streams=[GOOD], name="fallback")
+    ledger = InMemoryLedger()
+
+    _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert [(row.backend, row.fallback_used) for row in ledger.rows] == [("primary", False)]
+    assert len(fallback.streams) == 1
+
+
+def test_fallback_is_skipped_when_it_cannot_take_the_request_tools() -> None:
+    primary = FakeBackend(streams=[down(503), down(503), down(503)])
+    fallback = FakeBackend(streams=[GOOD], supports_tools=False)
+
+    response = _client(primary, fallback).post(
+        "/v1/chat/completions", json={**STREAM_BODY, "tools": TOOLS}
+    )
+
+    assert response.status_code == 503
+    assert len(fallback.streams) == 1  # never opened
+
+
+def test_fallback_is_not_used_for_a_client_error() -> None:
+    primary = FakeBackend(streams=[down(401)])
+    fallback = FakeBackend(streams=[GOOD])
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 401
+    assert len(fallback.streams) == 1
+
+
+def test_fallback_is_never_used_after_the_first_chunk() -> None:
+    primary = FakeBackend(streams=[[TextDelta(text="hel"), ErrorEvent(message="cut")]])
+    fallback = FakeBackend(streams=[GOOD])
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 200
+    assert len(fallback.streams) == 1
+
+
+def test_fallback_answers_a_plain_call_when_the_primary_keeps_failing() -> None:
+    primary = FakeBackend(script=[down(500), down(500), down(500)], name="primary")
+    fallback = FakeBackend(script=[_reply()], name="fallback")
+    ledger = InMemoryLedger()
+
+    response = _client(primary, fallback, ledger).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 200
+    assert [(row.backend, row.fallback_used) for row in ledger.rows] == [("fallback", True)]
+
+
+# --- adapters pass Retry-After through ---
+
+
+def test_anthropic_429_carries_its_retry_after() -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"retry-after": "3"}, json={"type": "error"})
+    )
+    backend = AnthropicBackend(api_key="k", client=httpx.AsyncClient(transport=transport))
+
+    with pytest.raises(BackendError) as info:
+        asyncio.run(backend.complete(REQUEST))
+
+    assert (info.value.status_code, info.value.retry_after) == (429, 3.0)
+
+
+def test_anthropic_stream_refusal_carries_its_retry_after() -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"retry-after": "4"}, json={"type": "error"})
+    )
+    backend = AnthropicBackend(api_key="k", client=httpx.AsyncClient(transport=transport))
+
+    async def open_stream() -> None:
+        async for _ in backend.stream(REQUEST):
+            pass
+
+    with pytest.raises(BackendError) as info:
+        asyncio.run(open_stream())
+
+    assert info.value.retry_after == 4.0
+
+
+def test_openai_compat_429_carries_its_retry_after() -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"retry-after": "5"}, json={"error": {}})
+    )
+    backend = OpenAICompatBackend(
+        base_url="http://upstream.test/v1", client=httpx.AsyncClient(transport=transport)
+    )
+
+    with pytest.raises(BackendError) as info:
+        asyncio.run(backend.complete(REQUEST))
+
+    assert info.value.retry_after == 5.0
+
+
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [("7", 7.0), ("0", 0.0), (" 2 ", 2.0), (None, None), ("", None), ("soon", None)],
+)
+def test_retry_after_reads_only_the_seconds_form(header: str | None, seconds: float | None) -> None:
+    assert retry_after_seconds(header) == seconds
+
+
+def test_retry_after_as_a_date_is_not_read() -> None:
+    assert retry_after_seconds("Wed, 21 Oct 2026 07:28:00 GMT") is None

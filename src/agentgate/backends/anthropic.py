@@ -9,7 +9,7 @@ from typing import Any, Literal
 import httpx
 
 from agentgate.backends.sse import sse_data
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, retry_after_seconds
 from agentgate.core.stream import (
     ErrorEvent,
     FinishEvent,
@@ -49,6 +49,7 @@ class AnthropicBackend:
     """Calls the Anthropic Messages API and returns a core Response."""
 
     name = "anthropic"
+    supports_tools = True
 
     def __init__(
         self,
@@ -80,7 +81,9 @@ class AnthropicBackend:
         if not 200 <= response.status_code < 300:
             _log_upstream_error(response)
             raise BackendError(
-                "Upstream returned an error status", status_code=response.status_code
+                "Upstream returned an error status",
+                status_code=response.status_code,
+                retry_after=retry_after_seconds(response.headers.get("retry-after")),
             )
 
         try:
@@ -115,7 +118,9 @@ class AnthropicBackend:
                     await response.aread()
                     _log_upstream_error(response)
                     raise BackendError(
-                        "Upstream returned an error status", status_code=response.status_code
+                        "Upstream returned an error status",
+                        status_code=response.status_code,
+                        retry_after=retry_after_seconds(response.headers.get("retry-after")),
                     )
                 opened = True
                 async for data in sse_data(response.aiter_bytes()):

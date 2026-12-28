@@ -74,3 +74,10 @@ forbidden_modules = ["agentgate.api"]
 name = "backend adapters do not import each other"
 type = "independence"
 modules = ["agentgate.backends.anthropic", "agentgate.backends.openai_compat"]
+
+[[tool.importlinter.contracts]]
+name = "resilience imports only core, config, and the backend protocol"
+type = "forbidden"
+source_modules = ["agentgate.resilience"]
+forbidden_modules = ["agentgate.api", "agentgate.storage", "agentgate.backends", "agentgate.__main__"]
+ignore_imports = ["agentgate.resilience.retry -> agentgate.backends.base"]

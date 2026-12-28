@@ -32,6 +32,7 @@ class Settings:
     openai_compat_base_url: str | None = None
     openai_compat_api_key: str | None = field(default=None, repr=False)
     fallback_backend: str | None = None
+    fallback_served_models: tuple[str, ...] = ()
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -61,7 +62,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
 
     required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY", _key_for(backend)]
     if fallback is not None:
-        required.append(_key_for(fallback))
+        required += [_key_for(fallback), "FALLBACK_SERVED_MODELS"]
     for name in required:
         if not env.get(name):
             raise ValueError(f"{name} is required")
@@ -79,7 +80,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         openai_compat_base_url=env.get("OPENAI_COMPAT_BASE_URL") or None,
         openai_compat_api_key=env.get("OPENAI_COMPAT_API_KEY") or None,
         fallback_backend=fallback,
+        fallback_served_models=_names(env.get("FALLBACK_SERVED_MODELS")),
     )
+
+
+def _names(value: str | None) -> tuple[str, ...]:
+    return tuple(name.strip() for name in (value or "").split(",") if name.strip())
 
 
 def _key_for(backend: str) -> str:

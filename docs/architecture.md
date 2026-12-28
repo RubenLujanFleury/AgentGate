@@ -1,8 +1,8 @@
 # Architecture
 
-Status: Week 3. The OpenAI-format edge, the internal core types, the Anthropic
+Status: current through the stream policies. The OpenAI-format edge, the internal core types, the Anthropic
 backend, the request ledger, and streaming (with its failure and cancel policy)
-exist. Routing, retries, tools, and the Anthropic-format edge come in later weeks.
+exist. Routing, retries, tools, and the Anthropic-format edge come in later changes.
 
 The full design is in `Planning Docs/gateway-plan.md` (section 3, architecture)
 and the module-by-module allowed-imports table in section 6B. The import rules

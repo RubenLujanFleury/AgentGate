@@ -1,6 +1,6 @@
 # 0005. Stream normalization: provider streams become core events, then OpenAI SSE
 
-Status: Accepted (Week 3)
+Status: Accepted
 
 ## Context
 

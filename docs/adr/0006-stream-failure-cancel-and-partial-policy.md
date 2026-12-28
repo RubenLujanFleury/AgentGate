@@ -25,7 +25,7 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 
 **Slow client.** The writer has a bounded send buffer of 256 events. A pump task moves upstream events into it. When the buffer is full, the pump waits for the writer to take an event. If no slot frees for 10 seconds, the pump closes the upstream call and logs a warning naming the request. The row gets status 499 and `partial` set.
 - Reason for a buffer, not an immediate cut: one upstream read can carry hundreds of small events. A healthy client would otherwise be cut by a burst. The test that found this was an existing 1000-chunk stream.
-- Reason for 10 seconds: a stalled client holds an upstream connection and memory. Ten seconds is a stall, not a slow rate. A client that keeps reading, however slowly, frees a slot each time and is never cut.
+- Reason for 10 seconds: a stalled client holds an upstream connection and memory. Ten seconds is a stall, not a slow rate. A send that stays blocked for 10 seconds ends the response.
 - The 256 and 10 seconds are constants in `api/openai/streaming.py`. They are not configurable yet.
 
 **Tokens of a cut stream.** When a stream is cut, the row records the token counts the upstream had reported so far. Anthropic reports counts in `message_start` and cumulatively in `message_delta`, so the latest values are recorded. A cut before `message_start` records no tokens.

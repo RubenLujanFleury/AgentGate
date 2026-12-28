@@ -36,8 +36,8 @@ logger = logging.getLogger("agentgate.stream")
 # left, or fell too far behind, so the ledger shows who ended the stream.
 CLIENT_CLOSED = 499
 SEND_BUFFER_EVENTS = 256
-# How long the buffer may stay full before the client counts as stalled. A client that keeps
-# reading, however slowly, is never cut: each read frees a slot and resets the wait.
+# How long the buffer may stay full before the client counts as stalled. A send that stays
+# blocked for this long ends the response.
 SEND_STALL_SECONDS = 10.0
 
 

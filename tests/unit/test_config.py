@@ -123,33 +123,12 @@ def test_startup_errors_do_not_show_keys(bad: dict[str, str]) -> None:
 
 
 def test_fallback_backend_is_read_when_set() -> None:
-    env = ENV | {
-        "FALLBACK_BACKEND": "openai_compat",
-        "OPENAI_COMPAT_BASE_URL": "http://o:11434/v1",
-        "FALLBACK_SERVED_MODELS": "llama3.2",
-    }
+    env = ENV | {"FALLBACK_BACKEND": "openai_compat", "OPENAI_COMPAT_BASE_URL": "http://o:11434/v1"}
 
     settings = load_settings(env)
 
     assert settings.fallback_backend == "openai_compat"
     assert settings.openai_compat_base_url == "http://o:11434/v1"
-
-
-def test_fallback_served_models_are_read_when_set() -> None:
-    env = ENV | {
-        "FALLBACK_BACKEND": "openai_compat",
-        "OPENAI_COMPAT_BASE_URL": "http://o:11434/v1",
-        "FALLBACK_SERVED_MODELS": "llama3.2, qwen2.5",
-    }
-
-    assert load_settings(env).fallback_served_models == ("llama3.2", "qwen2.5")
-
-
-def test_fallback_backend_needs_its_served_models() -> None:
-    with pytest.raises(ValueError, match="FALLBACK_SERVED_MODELS"):
-        load_settings(
-            ENV | {"FALLBACK_BACKEND": "openai_compat", "OPENAI_COMPAT_BASE_URL": "http://o:11434/v1"}
-        )
 
 
 def test_fallback_backend_is_none_when_unset() -> None:

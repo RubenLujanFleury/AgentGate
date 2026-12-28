@@ -30,8 +30,7 @@ required one is missing or empty.
 | `ANTHROPIC_API_KEY` | for `anthropic` | Your Anthropic key. The gateway uses it to call Claude. Never sent to clients. |
 | `OPENAI_COMPAT_BASE_URL` | for `openai_compat` | Base URL of the endpoint, including `/v1`. |
 | `OPENAI_COMPAT_API_KEY` | no | Key for that endpoint. Leave it empty for Ollama. |
-| `FALLBACK_BACKEND` | no | `anthropic` or `openai_compat`. Tried when the `BACKEND` keeps failing before the first streamed chunk. Needs that backend's variables above. A timeout is never retried or failed over. |
-| `FALLBACK_SERVED_MODELS` | with `FALLBACK_BACKEND` | Comma-separated model names the fallback serves. A request for any other model gets a 404 and the fallback is not called. |
+| `FALLBACK_BACKEND` | no | `anthropic` or `openai_compat`. Tried when the `BACKEND` keeps failing before the first streamed chunk. Needs that backend's variables above. |
 | `SERVED_MODELS` | no | Comma-separated model names to list on `GET /v1/models`. Default: `claude-haiku-5-5`. |
 
 Generate a gateway key:

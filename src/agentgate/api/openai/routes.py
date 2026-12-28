@@ -7,7 +7,7 @@ only the Backend protocol from backends/.
 
 import logging
 import time
-from collections.abc import AsyncGenerator, Collection, Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 from fastapi import APIRouter, Depends
 from fastapi import Request as HttpRequest
@@ -44,7 +44,6 @@ def openai_router(
     served_models: tuple[str, ...],
     api_key: str,
     ledger: Ledger,
-    fallback_models: Collection[str] = (),
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(bearer_auth(api_key))])
 
@@ -57,7 +56,7 @@ def openai_router(
         started = time.perf_counter()
         request_id: str = http_request.state.request_id
         first_token_ms: float | None = None
-        attempts = Attempts(backends, fallback_models)
+        attempts = Attempts(backends)
         # Usage from every attempt that failed before its first chunk. Each one was billed
         # upstream, so the row adds it to the answering attempt's usage.
         failed_usage: Usage | None = None

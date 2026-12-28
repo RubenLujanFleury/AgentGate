@@ -79,10 +79,7 @@ def _reply() -> Response:
 
 
 def _client(
-    primary: FakeBackend,
-    fallback: FakeBackend | None = None,
-    ledger: InMemoryLedger | None = None,
-    fallback_models: tuple[str, ...] = (MODEL,),
+    primary: FakeBackend, fallback: FakeBackend | None = None, ledger: InMemoryLedger | None = None
 ) -> TestClient:
     app = create_app(
         SETTINGS,
@@ -90,7 +87,6 @@ def _client(
         served_models=(MODEL,),
         ledger=ledger or InMemoryLedger(),
         fallback=fallback,
-        fallback_models=fallback_models,
     )
     return TestClient(app, headers=AUTH)
 
@@ -333,22 +329,6 @@ def test_fallback_is_never_used_after_the_first_chunk() -> None:
 
     assert response.status_code == 200
     assert len(fallback.streams) == 1
-
-
-def test_a_fallback_that_does_not_serve_the_model_is_never_called() -> None:
-    primary = FakeBackend(streams=[down(503), down(503), down(503)], name="primary")
-    fallback = FakeBackend(streams=[GOOD], name="fallback")
-
-    response = _client(primary, fallback, fallback_models=("llama3.2",)).post(
-        "/v1/chat/completions", json=STREAM_BODY
-    )
-
-    assert response.status_code == 404
-    assert response.json()["error"]["type"] == "api_error"
-    assert response.json()["error"]["message"] == (
-        f"Model '{MODEL}' is unavailable: fallback backend 'fallback' does not serve it."
-    )
-    assert len(fallback.streams) == 1  # no upstream call was made
 
 
 def test_a_non_retryable_fallback_error_leaves_the_primary_error_to_the_client() -> None:

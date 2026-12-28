@@ -7,7 +7,7 @@ sent its first content event, the route stops using this module.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from agentgate.backends.base import Backend
 from agentgate.core.errors import BackendError, BackendTimeout
@@ -49,8 +49,6 @@ class Attempts:
     - When a backend's tries run out, or its Retry-After is longer than RETRY_BUDGET_SECONDS,
       the next backend is tried. A fallback that cannot take the request's tools is skipped.
     - A BackendError that is not retryable is raised at once, with no fallback.
-    - A fallback is tried only for a model it serves (`fallback_models`). For any other model
-      the request fails with a 404 BackendError, and no upstream call is made.
     - When the fallback fails, the primary's last BackendError is raised. A fallback's error
       is logged, never sent, so a misconfigured fallback cannot hide the primary's failure.
     - `index` is the position of the backend that ran last. The ledger reads it.
@@ -61,9 +59,8 @@ class Attempts:
 
     index: int = 0
 
-    def __init__(self, backends: Sequence[Backend], fallback_models: Collection[str] = ()) -> None:
+    def __init__(self, backends: Sequence[Backend]) -> None:
         self._backends = backends
-        self._fallback_models = fallback_models
 
     async def run[T](self, request: Request, call: Callable[[Backend], Awaitable[T]]) -> T:
         primary_error: BackendError | None = None
@@ -71,13 +68,6 @@ class Attempts:
             if index > 0 and request.tools and not backend.supports_tools:
                 logger.warning("fallback %s skipped: it cannot take tools", backend.name)
                 continue
-            if index > 0 and request.model not in self._fallback_models:
-                # Sending the name anyway would get a 404 from the fallback. Say so here instead.
-                raise BackendError(
-                    f"Model {request.model!r} is unavailable: fallback backend "
-                    f"{backend.name!r} does not serve it.",
-                    status_code=404,
-                )
             self.index = index
             last: BackendError | None = None
             for attempt in range(1, MAX_ATTEMPTS + 1):

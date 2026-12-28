@@ -94,7 +94,6 @@ def test_main_builds_the_fallback_when_fallback_backend_is_set(
     run_main(monkeypatch, FALLBACK)
 
     assert received[0]["fallback"].name == "openai_compat"
-    assert received[0]["fallback_models"] == ("llama3.2",)
 
 
 def test_main_builds_no_fallback_without_fallback_backend(

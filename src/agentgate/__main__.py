@@ -31,7 +31,6 @@ def main() -> None:
         served_models=settings.served_models,
         ledger=PostgresLedger(settings.database_url),
         fallback=build_fallback(settings),
-        fallback_models=settings.fallback_served_models,
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")
 

@@ -1,9 +1,11 @@
 # Architecture
 
-Status: current through the stream policies. The OpenAI-format edge, the internal
-core types, the Anthropic backend, the request ledger, and streaming (with its
-failure and cancel policy) exist. Routing, retries, tools, and the Anthropic-format
-edge come in later changes.
+Status: current through the stream policies (PR #26). Built: the OpenAI-format edge
+(`POST /v1/chat/completions`, `GET /v1/models`), the internal core types, two backends
+(Anthropic and OpenAI-compatible) selected by `BACKEND`, tool calls on chat completions,
+streaming with its failure and cancel policy, and the request ledger. Not built yet:
+routing, retries and fallback, the Anthropic-format edge (`POST /v1/messages`), per-key
+auth, and pricing.
 
 The full design is in `Planning Docs/gateway-plan.md` (section 3, architecture)
 and the module-by-module allowed-imports table in section 6B. The import rules
@@ -16,38 +18,147 @@ the outside. Config is passed into constructors, never read from module globals.
 
 | Package | What it holds | May import |
 |---|---|---|
-| `api/` | FastAPI app, middleware, the OpenAI wire schemas, translation, routes, errors, key auth | `core`, `storage`, `backends.base` (the protocol only), `config` |
-| `core/` | Internal request, response, message, and error types | pydantic and the standard library only |
-| `backends/` | Provider adapters: Anthropic, OpenAI-compatible (both httpx), and the scripted fake. Adapters take their key and base URL as arguments. | `core` |
+| `api/` | FastAPI app, middleware, the OpenAI wire schemas, translation, routes, streaming writer, errors, key auth | `core`, `storage`, `backends.base` (the protocol only), `config` |
+| `core/` | Internal request, response, message, error, and stream event types (`stream.py`) | pydantic and the standard library only |
+| `backends/` | Provider adapters: `anthropic.py` and `openai_compat.py` (both httpx), and the scripted `fake.py`. Adapters take their key and base URL as arguments. `sse.py` splits upstream `data:` lines. | `core` |
 | `backends/registry.py` | Builds the adapter that `BACKEND` names. The only module that knows every adapter. | `core`, `config`, the adapters |
 | `storage/` | The request ledger: protocol, in-memory and Postgres implementations, migrations | `core` |
 | `config.py` | Settings loaded from environment variables | nothing from the app |
 
 `core/` and `backends/` must not import `api/`, and `storage/` must not either.
+The two adapters do not import each other.
 
 ## Request path (chat completions)
 
 1. The request ID middleware assigns an ID and stores it on the request.
 2. The bearer key check runs. A missing or wrong key returns 401 and stops here.
-3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field.
+3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field. `tool_choice` other than `auto` is rejected, and `stream_options` without `stream: true` is rejected.
 4. The wire request translates to a core `Request`.
-5. The configured backend (`BACKEND`: `anthropic` or `openai_compat`) completes it and returns a core `Response`.
-6. The core response translates back to the OpenAI wire shape.
-7. A ledger row is written, whether the request succeeded or failed.
+5. The configured backend completes it. Without `stream: true`, `complete()` returns a core `Response`. With it, `stream()` returns core stream events (see Streaming below).
+6. The core response translates back to the OpenAI wire shape. Tool calls come back as `tool_calls` on the message.
+7. A ledger row is written, whether the request succeeded or failed. For a stream, the row is written when the stream ends (see Streaming).
 
 Errors from the backend are mapped to the OpenAI envelope in one place
 (`api/openai/errors.py`). Upstream 4xx and 5xx statuses pass through; other
 failures return 502.
 
+## Backends
+
+`BACKEND` picks one adapter per process. `anthropic` needs `ANTHROPIC_API_KEY`.
+`openai_compat` needs `OPENAI_COMPAT_BASE_URL` (including the version path, for example
+`https://api.openai.com/v1`), and takes an optional `OPENAI_COMPAT_API_KEY`. The
+registry raises at startup if the chosen backend's settings are missing.
+
+### `openai_compat`
+
+One adapter for any endpoint that speaks `POST {base_url}/chat/completions`. The module
+docstring names OpenAI, OpenRouter, and Ollama. Ollama needs no key, so no
+`Authorization` header is sent when the key is unset.
+
+- `complete()` sends one request. A transport error or timeout becomes a `BackendError`
+  with no status (502). A non-2xx reply becomes a `BackendError` with the upstream status,
+  which passes through. A reply that is not JSON, or lacks the expected fields, is an error.
+- `stream()` sends the same request with `stream: true` and `stream_options.include_usage`.
+  The HTTP call opens on the first event that is read. A non-2xx reply before the stream
+  opens raises `BackendError`. A transport error before the stream opens also raises
+  `BackendError`. After it opens, a transport error becomes an `ErrorEvent`.
+- Each upstream chunk becomes core events. Text becomes `TextDelta`. A tool call's first
+  sighting of an index becomes `ToolCallStart`, and its argument text becomes
+  `ToolCallArgumentsDelta`. A `usage` object becomes `UsageEvent`. `finish_reason` becomes
+  `FinishEvent`, with `stop`, `length`, and `tool_calls` mapped and any other reason mapped to `None`.
+- Tool-call indexes are passed through from the upstream's `tool_calls[].index` unchanged.
+  The core model expects them to count from 0 in start order. This holds for upstreams that
+  number them that way, which the adapter assumes and does not check.
+- A tool that streams no arguments gets an empty `{}` argument delta when the finish reason
+  is `tool_calls`, so the client always receives JSON text.
+- An upstream chunk with an `error` field, or `finish_reason: "error"` (OpenRouter sends this
+  when its provider fails mid-reply), becomes an `ErrorEvent`. A chunk that cannot be parsed
+  becomes an `ErrorEvent` too.
+- A `[DONE]` line ends the stream. If the stream ends without a finish, the core layer
+  supplies an `ErrorEvent`.
+- The HTTP timeout is 30 seconds per call. The registry does not pass a different value,
+  and there is no setting for it.
+
+### `anthropic`
+
+Calls the Anthropic Messages API over httpx. Its stream translator numbers tool calls
+itself, from 0 in the order each call starts, and maps the provider's content-block index
+to that number. It reports token counts from `message_start` and `message_delta` as they
+arrive.
+
+## Streaming
+
+Streaming runs on `POST /v1/chat/completions` when the body has `stream: true`. The
+backend's events are written as OpenAI `chat.completion.chunk` server-sent events. No
+provider bytes reach the client.
+
+### Stream events (`core/stream.py`)
+
+Every backend's `stream()` yields these. They import only pydantic and the standard library.
+
+| Event | Fields | Meaning |
+|---|---|---|
+| `TextDelta` | `text` | A piece of reply text |
+| `ToolCallStart` | `index`, `id`, `name` | A tool call begins. `index` counts tool calls from 0. |
+| `ToolCallArgumentsDelta` | `index`, `arguments` | A fragment of JSON text. Fragments for one index join, in order, into one object. |
+| `UsageEvent` | `usage` | Token totals for the whole request so far, not a delta. The Anthropic adapter sends one at `message_start` and another at `message_delta`, so more than one can come before the finish. The writer uses the last one it saw. |
+| `FinishEvent` | `finish_reason` | A clean end. `None` when the provider's reason has no core equivalent. |
+| `ErrorEvent` | `message` | The stream failed after it opened. The message is safe to show a client. |
+
+`end_with_terminal` wraps each adapter's stream. It holds back a `FinishEvent` until the
+source ends, because some providers send usage after the finish. It then emits exactly one
+terminal event, last: the finish, or an `ErrorEvent` if the source ended without one.
+Closing the wrapper closes the source, which closes the upstream HTTP call.
+
+### Route and writer
+
+- The route reads events before it responds. Usage events at the start are held. The first
+  text or tool-call event sets time to first token. If the backend fails before any content,
+  the client gets a normal JSON error with its own status, and nothing is streamed.
+- The writer (`api/openai/streaming.py`, `chat_completion_sse`) replays the held events, then
+  reads the rest. It sends a role chunk first, then content and tool-call chunks. On a finish it
+  sends a finish chunk, then a usage chunk when `stream_options.include_usage` is set and a usage
+  event was seen, then `data: [DONE]`.
+- On an `ErrorEvent` it sends one error object in the OpenAI envelope and no `[DONE]`. The
+  status is 502.
+- Before each chunk the writer checks `request.is_disconnected()`. A disconnect ends the stream
+  with status 499. Starlette also cancels the body when the client leaves, and that takes the
+  same path.
+- `CancellingStreamingResponse` gives each send `SEND_STALL_SECONDS` (10 s). A send that stays
+  blocked that long ends the response as a stalled client, with status 499 and a warning log
+  that names `chatcmpl-<request id>`. The body is closed on every exit, which closes upstream.
+- The writer has no application buffer. Events wait in the server's transport buffer, and a
+  send blocks on it.
+
+### Ledger for streams
+
+The stream writes its own ledger row once, when it ends. The row is written before the
+closing lines are sent, because clients hang up after `[DONE]`.
+
+| How the stream ended | Status | `partial` |
+|---|---|---|
+| Finished normally, with `[DONE]` | 200 | false |
+| Upstream error event, or stream cut without a finish | 502 | true |
+| Client disconnected or stalled | 499 | true |
+| Unexpected exception inside the gateway | 500 | true |
+
+The row carries the usage the upstream reported before the cut. Nothing is estimated.
+If the ledger write itself fails during a stream, the error is logged with its traceback and
+the stream still completes. Non-streamed requests still fail when their ledger write fails.
+
+The full policy and its reasons are in ADR 0005 and ADR 0006.
+
 ## Request ledger
 
 One `LedgerRow` per chat request, stored in Postgres (`storage/postgres.py`,
-schema in `storage/migrations/0001_ledger.sql`). The app uses the Postgres
-ledger; the in-memory ledger is for tests. Requests that fail auth or body
-validation do not reach the route and write no row. Cost is empty until pricing
-exists. Time to first token is set for streamed replies. `partial` is set when a
-stream was cut short by an upstream failure, a client disconnect, or a stalled
-client (ADR 0006).
+schema in `storage/migrations/0001_ledger.sql`). `python -m agentgate` uses the
+Postgres ledger. `create_app` defaults to the in-memory ledger, which is what the
+tests use. Requests that fail auth or body validation do not reach the route and
+write no row. Non-streamed requests write their row in a `finally` block, so
+failures are recorded too. Streamed requests write theirs at the end of the
+stream, as described above. Cost is empty until pricing exists. Time to first
+token is set for streamed replies that send content. `fallback_used` is always
+false, because there is no fallback yet.
 
 ## Decisions
 

@@ -409,6 +409,16 @@ def test_connect_failure_before_streaming_raises_backend_error() -> None:
         _collect(_backend(handler))
 
 
+@pytest.mark.parametrize("status", [401, 429])
+def test_error_status_survives_an_unreadable_error_body(status: int) -> None:
+    upstream = _Upstream(then_fail=True)
+
+    with pytest.raises(BackendError) as excinfo:
+        _collect(_backend(lambda request: httpx.Response(status, stream=upstream)))
+
+    assert excinfo.value.status_code == status
+
+
 @pytest.mark.parametrize(
     "bad_chunk",
     [

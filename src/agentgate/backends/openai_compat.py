@@ -103,7 +103,6 @@ class OpenAICompatBackend:
                 timeout=self._timeout_seconds,
             ) as response:
                 if not 200 <= response.status_code < 300:
-                    await response.aread()
                     raise BackendError(
                         "Upstream returned an error status", status_code=response.status_code
                     )
@@ -155,7 +154,7 @@ class _ChunkTranslator:
             for choice in chunk.get("choices") or []:
                 events += self._translate_choice(choice)
             return events
-        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             return [ErrorEvent(message="Upstream sent a malformed stream event")]
 
     def _translate_choice(self, choice: dict[str, Any]) -> list[StreamEvent]:

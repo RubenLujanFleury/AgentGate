@@ -109,6 +109,7 @@ Errors use the OpenAI error shape: `{"error": {"message", "type", "code"}}`.
 - `401 invalid_api_key`: the `Authorization` header is missing, not `Bearer`, or has the wrong key.
 - `400`: a request field is invalid or unsupported. The message names the field.
 - Upstream status codes (such as `429`) pass through.
+- `504 backend_timeout`: the upstream call timed out (connect, pool, read or write).
 - `502`: other backend failures.
 
 ## Endpoints

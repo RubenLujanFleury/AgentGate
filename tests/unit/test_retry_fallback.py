@@ -241,13 +241,25 @@ def test_a_429_on_a_plain_call_is_retried() -> None:
 # --- timeouts: never retried, never failed over ---
 
 
+BACKEND_TIMEOUT_BODY = {
+    "error": {"message": "The backend timed out.", "type": "api_error", "code": "backend_timeout"}
+}
+TIMEOUT_ERRORS: list[type[httpx.TimeoutException]] = [
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.ReadTimeout,
+    httpx.WriteTimeout,
+]
+
+
 def test_a_timeout_on_a_plain_call_is_not_retried_or_failed_over() -> None:
     primary = FakeBackend(script=[BackendTimeout("timed out"), _reply(), _reply()], name="primary")
     fallback = FakeBackend(script=[_reply()], name="fallback")
 
     response = _client(primary, fallback).post("/v1/chat/completions", json=PLAIN_BODY)
 
-    assert response.status_code == 502
+    assert response.status_code == 504
+    assert response.json() == BACKEND_TIMEOUT_BODY
     assert len(primary.script) == 2  # one upstream call, so two replies are left
     assert len(fallback.script) == 1  # the fallback was never called
 
@@ -258,7 +270,8 @@ def test_a_timeout_before_the_first_chunk_is_not_retried_or_failed_over() -> Non
 
     response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
 
-    assert response.status_code == 502
+    assert response.status_code == 504
+    assert response.json() == BACKEND_TIMEOUT_BODY
     assert len(primary.streams) == 1  # one upstream call
     assert len(fallback.streams) == 1  # the fallback was never called
 
@@ -268,7 +281,8 @@ def test_a_timeout_event_before_the_first_chunk_is_not_retried() -> None:
 
     response = _client(primary).post("/v1/chat/completions", json=STREAM_BODY)
 
-    assert response.status_code == 502
+    assert response.status_code == 504
+    assert response.json() == BACKEND_TIMEOUT_BODY
     assert len(primary.streams) == 1
 
 
@@ -630,6 +644,54 @@ def _adapter(
     return OpenAICompatBackend(
         base_url="http://upstream.test/v1", client=httpx.AsyncClient(transport=transport)
     )
+
+
+@pytest.mark.parametrize("error", TIMEOUT_ERRORS)
+def test_a_plain_upstream_timeout_of_any_kind_returns_504_backend_timeout(
+    error: type[httpx.TimeoutException],
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise error("timed out", request=request)
+
+    primary = _adapter("anthropic", handler)
+    fallback = FakeBackend(script=[_reply()], name="fallback")
+    ledger = InMemoryLedger()
+
+    response = _client(primary, fallback, ledger).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 504
+    assert response.json() == BACKEND_TIMEOUT_BODY
+    assert calls == 1  # one upstream call
+    assert len(fallback.script) == 1  # the fallback was never called
+    assert [row.status for row in ledger.rows] == [504]
+
+
+@pytest.mark.parametrize("error", TIMEOUT_ERRORS)
+def test_a_streamed_upstream_timeout_of_any_kind_returns_504_backend_timeout(
+    error: type[httpx.TimeoutException],
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise error("timed out", request=request)
+
+    primary = _adapter("anthropic", handler)
+    fallback = FakeBackend(streams=[GOOD], name="fallback")
+    ledger = InMemoryLedger()
+
+    response = _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 504
+    assert response.json() == BACKEND_TIMEOUT_BODY
+    assert calls == 1  # one upstream call
+    assert len(fallback.streams) == 1  # the fallback was never called
+    assert [row.status for row in ledger.rows] == [504]
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai_compat"])

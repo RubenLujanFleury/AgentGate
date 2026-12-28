@@ -39,7 +39,7 @@ the outside. Config is passed into constructors, never read from module globals.
 
 Errors from the backend are mapped to the OpenAI envelope in one place
 (`api/openai/errors.py`). Upstream 4xx and 5xx statuses pass through; other
-failures return 502.
+failures return 502. An upstream timeout returns 504 with the code `backend_timeout`.
 
 ## Request ledger
 

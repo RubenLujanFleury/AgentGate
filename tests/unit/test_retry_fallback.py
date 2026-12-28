@@ -20,7 +20,13 @@ from agentgate.backends.fake import FakeBackend
 from agentgate.backends.openai_compat import OpenAICompatBackend
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError, BackendTimeout, retry_after_seconds
-from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta
+from agentgate.core.stream import (
+    ErrorEvent,
+    FinishEvent,
+    StreamEvent,
+    TextDelta,
+    UsageEvent,
+)
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 from agentgate.resilience import retry
 from agentgate.storage.ledger import InMemoryLedger
@@ -325,6 +331,74 @@ def test_fallback_answers_a_plain_call_when_the_primary_keeps_failing() -> None:
 
     assert response.status_code == 200
     assert [(row.backend, row.fallback_used) for row in ledger.rows] == [("fallback", True)]
+
+
+# --- ledger: usage is summed over every attempt ---
+
+
+def _usage(prompt: int, completion: int) -> UsageEvent:
+    return UsageEvent(usage=Usage(prompt_tokens=prompt, completion_tokens=completion))
+
+
+def _failed_with_usage(prompt: int, completion: int) -> list[StreamEvent]:
+    return [_usage(prompt, completion), ErrorEvent(message="broke at once")]
+
+
+def test_usage_from_two_attempts_is_summed_into_one_row() -> None:
+    primary = FakeBackend(
+        streams=[
+            _failed_with_usage(10, 5),
+            [_usage(7, 2), TextDelta(text="hi"), FinishEvent(finish_reason="stop")],
+        ]
+    )
+    ledger = InMemoryLedger()
+
+    _client(primary, ledger=ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert [(r.input_tokens, r.output_tokens) for r in ledger.rows] == [(17, 7)]
+
+
+def test_usage_from_a_failed_attempt_and_a_successful_fallback_are_both_counted() -> None:
+    primary = FakeBackend(streams=[_failed_with_usage(10, 5) for _ in range(3)], name="primary")
+    fallback = FakeBackend(
+        streams=[[_usage(3, 2), TextDelta(text="hi"), FinishEvent(finish_reason="stop")]],
+        name="fallback",
+    )
+    ledger = InMemoryLedger()
+
+    _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert [(r.backend, r.fallback_used, r.input_tokens, r.output_tokens) for r in ledger.rows] == [
+        ("fallback", True, 33, 17)
+    ]
+
+
+def test_usage_of_a_failed_attempt_is_kept_when_the_fallback_reports_none() -> None:
+    primary = FakeBackend(streams=[_failed_with_usage(10, 5) for _ in range(3)], name="primary")
+    fallback = FakeBackend(
+        streams=[[TextDelta(text="hi"), FinishEvent(finish_reason="stop")]], name="fallback"
+    )
+    ledger = InMemoryLedger()
+
+    _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert [(r.backend, r.input_tokens, r.output_tokens) for r in ledger.rows] == [
+        ("fallback", 30, 15)
+    ]
+
+
+def test_an_attempt_that_reports_no_usage_adds_nothing() -> None:
+    primary = FakeBackend(
+        streams=[
+            [ErrorEvent(message="broke at once")],
+            [_usage(4, 1), TextDelta(text="hi"), FinishEvent(finish_reason="stop")],
+        ]
+    )
+    ledger = InMemoryLedger()
+
+    _client(primary, ledger=ledger).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert [(r.input_tokens, r.output_tokens) for r in ledger.rows] == [(4, 1)]
 
 
 # --- adapters pass Retry-After through ---

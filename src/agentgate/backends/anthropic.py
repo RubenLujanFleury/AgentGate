@@ -122,14 +122,9 @@ class AnthropicBackend:
                         yield event
                         if isinstance(event, FinishEvent):
                             return
-                # The body ended before message_stop, so the stream was cut.
-                for event in translator.partial_usage():
-                    yield event
         except httpx.RequestError:
             if not opened:
                 raise BackendError("Upstream request failed or timed out") from None
-            for event in translator.partial_usage():
-                yield event
             yield ErrorEvent(message="Upstream connection failed mid-stream")
 
     def _headers(self) -> dict[str, str]:
@@ -159,10 +154,7 @@ class _StreamTranslator:
             try:
                 events += self._translate(json.loads(line.removeprefix(b"data:")))
             except (AttributeError, KeyError, TypeError, ValueError):
-                events += [
-                    *self.partial_usage(),
-                    ErrorEvent(message="Upstream sent a malformed stream event"),
-                ]
+                events += [ErrorEvent(message="Upstream sent a malformed stream event")]
         return events
 
     def partial_usage(self) -> list[StreamEvent]:
@@ -196,10 +188,7 @@ class _StreamTranslator:
                 return self._finish()
             case "error":
                 logger.warning("upstream stream error %s", _error_detail(event))
-                return [
-                    *self.partial_usage(),
-                    ErrorEvent(message="Upstream reported an error mid-stream"),
-                ]
+                return [ErrorEvent(message="Upstream reported an error mid-stream")]
         # Pings, block stops, thinking, and event types added later carry nothing we use.
         return []
 

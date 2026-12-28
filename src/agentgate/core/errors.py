@@ -37,6 +37,14 @@ def retry_after_seconds(value: str | None) -> float | None:
     return float(value.strip())
 
 
+class ModelUnavailable(Exception):
+    """The request names a model this gateway does not serve. Raised before any upstream call."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"The model '{model}' is not available or does not exist.")
+        self.model = model
+
+
 class RequestRejected(Exception):
     """A request this gateway does not support. `field` is the name the client sent."""
 

@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from agentgate.api.openai.auth import Unauthorized
-from agentgate.core.errors import BackendError, RequestRejected
+from agentgate.core.errors import BackendError, ModelUnavailable, RequestRejected
 
 
 def error_body(message: str, error_type: str, code: str | None) -> dict[str, object]:
@@ -44,6 +44,11 @@ def install_openai_error_handlers(app: FastAPI) -> None:
         # loc is ("body", "field", ...); drop the leading "body".
         field = ".".join(str(part) for part in first["loc"][1:])
         return _envelope(400, f"{field}: {first['msg']}", "invalid_request_error", None)
+
+    @app.exception_handler(ModelUnavailable)
+    async def _model_unavailable(request: Request, exc: Exception) -> JSONResponse:
+        assert isinstance(exc, ModelUnavailable)
+        return _envelope(404, str(exc), "invalid_request_error", "model_not_found")
 
     @app.exception_handler(Unauthorized)
     async def _unauthorized(request: Request, exc: Exception) -> JSONResponse:

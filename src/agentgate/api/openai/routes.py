@@ -19,7 +19,7 @@ from agentgate.api.openai.schemas import ChatRequest, ChatResponse
 from agentgate.api.openai.streaming import CancellingStreamingResponse, chat_completion_sse
 from agentgate.api.openai.translate import to_core_request, to_wire_response
 from agentgate.backends.base import Backend
-from agentgate.core.errors import BackendError, BackendTimeout, RequestRejected
+from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable, RequestRejected
 from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
 from agentgate.core.types import Request, Response, Usage
 from agentgate.resilience.retry import Attempts
@@ -126,6 +126,10 @@ def openai_router(
         reply: Response | None = None
         streaming = False
         try:
+            # Checked before any upstream call. The fallback serves the same model name, so
+            # no backend is tried for a model this gateway does not serve.
+            if body.model not in served_models:
+                raise ModelUnavailable(body.model)
             request = to_core_request(body)
             if body.stream:
                 events, head = await attempts.run(
@@ -153,6 +157,9 @@ def openai_router(
             return to_wire_response(reply)
         except RequestRejected:
             status = 400
+            raise
+        except ModelUnavailable:
+            status = 404
             raise
         except BackendError as exc:
             status = backend_status(exc)

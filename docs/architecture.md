@@ -7,9 +7,8 @@ streaming with its failure and cancel policy, and the request ledger. Not built 
 routing, retries and fallback, the Anthropic-format edge (`POST /v1/messages`), per-key
 auth, and pricing.
 
-The full design is in `Planning Docs/gateway-plan.md` (section 3, architecture)
-and the module-by-module allowed-imports table in section 6B. The import rules
-are enforced in CI by the `import-linter` contracts in `pyproject.toml`.
+The module-by-module allowed imports are enforced in CI by the `import-linter`
+contracts in `pyproject.toml`.
 
 ## Layers
 

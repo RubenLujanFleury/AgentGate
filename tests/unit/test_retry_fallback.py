@@ -355,9 +355,7 @@ def test_a_fallback_that_keeps_failing_also_leaves_the_primary_error_to_the_clie
     assert len(fallback.streams) == 0
 
 
-def test_a_failed_fallback_row_names_the_last_backend_and_carries_the_status_the_client_got() -> (
-    None
-):
+def test_a_failed_fallback_row_names_the_fallback_with_the_primary_status() -> None:
     primary = FakeBackend(streams=[down(500) for _ in range(3)], name="primary")
     fallback = FakeBackend(streams=[down(502) for _ in range(3)], name="fallback")
     ledger = InMemoryLedger()
@@ -365,7 +363,7 @@ def test_a_failed_fallback_row_names_the_last_backend_and_carries_the_status_the
     response = _client(primary, fallback, ledger).post("/v1/chat/completions", json=STREAM_BODY)
 
     assert response.status_code == 500
-    # The fallback was tried and billed, so the row names it. The status is the answer the client got.
+    # The fallback was tried and billed, so the row names it. The status is the client's.
     assert [(r.backend, r.fallback_used, r.status) for r in ledger.rows] == [
         ("fallback", True, 500)
     ]

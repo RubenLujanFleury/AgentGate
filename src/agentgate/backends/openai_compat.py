@@ -6,12 +6,22 @@ Each provider differs only in base URL and key. Ollama needs no key.
 import json
 import time
 from collections.abc import AsyncGenerator
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 
+from agentgate.backends.sse import sse_data
 from agentgate.core.errors import BackendError
-from agentgate.core.stream import StreamEvent
+from agentgate.core.stream import (
+    ErrorEvent,
+    FinishEvent,
+    StreamEvent,
+    TextDelta,
+    ToolCallArgumentsDelta,
+    ToolCallStart,
+    UsageEvent,
+    end_with_terminal,
+)
 from agentgate.core.types import (
     Message,
     Part,
@@ -51,12 +61,11 @@ class OpenAICompatBackend:
 
     async def complete(self, request: Request) -> Response:
         """Send one non-streaming request. Raises BackendError on any upstream failure."""
-        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         try:
             response = await self._client.post(
                 f"{self._base_url}/chat/completions",
                 json=_to_payload(request),
-                headers=headers,
+                headers=self._headers(),
                 timeout=self._timeout_seconds,
             )
         except httpx.TransportError:
@@ -73,8 +82,92 @@ class OpenAICompatBackend:
         return _from_reply(reply, request.model)
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
-        """Not built yet. Present so this adapter still satisfies the Backend protocol."""
-        raise BackendError("Streaming is not supported by this backend yet")
+        """Send one streaming request. The call starts when the first event is awaited.
+
+        Raises BackendError if upstream can't be reached or refuses the request.
+        A failure after that is an ErrorEvent.
+        """
+        return end_with_terminal(self._stream_events(request))
+
+    async def _stream_events(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        # Usage is only sent when asked for. OpenAI puts it in a last chunk after the finish.
+        payload = _to_payload(request) | {"stream": True, "stream_options": {"include_usage": True}}
+        translator = _ChunkTranslator()
+        opened = False
+        try:
+            async with self._client.stream(
+                "POST",
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                headers=self._headers(),
+                timeout=self._timeout_seconds,
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    await response.aread()
+                    raise BackendError(
+                        "Upstream returned an error status", status_code=response.status_code
+                    )
+                opened = True
+                async for data in sse_data(response.aiter_bytes()):
+                    if data.strip() == b"[DONE]":
+                        return
+                    for event in translator.feed(data):
+                        yield event
+        except httpx.RequestError:
+            if not opened:
+                raise BackendError("Upstream request failed or timed out") from None
+            yield ErrorEvent(message="Upstream connection failed mid-stream")
+
+    def _headers(self) -> dict[str, str]:
+        # Ollama needs no key, so an empty one sends no header.
+        return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+
+
+class _ChunkTranslator:
+    """Turns one stream's chat.completion.chunk events into core events.
+
+    Tool-call indexes are the upstream's own, which already start at 0.
+    """
+
+    def __init__(self) -> None:
+        self._started: set[int] = set()
+
+    def feed(self, data: bytes) -> list[StreamEvent]:
+        try:
+            chunk = json.loads(data)
+            events: list[StreamEvent] = []
+            if chunk.get("usage") is not None:
+                usage = chunk["usage"]
+                events.append(
+                    UsageEvent(
+                        usage=Usage(
+                            prompt_tokens=usage["prompt_tokens"],
+                            completion_tokens=usage["completion_tokens"],
+                        )
+                    )
+                )
+            for choice in chunk.get("choices") or []:
+                events += self._translate_choice(choice)
+            return events
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            return [ErrorEvent(message="Upstream sent a malformed stream event")]
+
+    def _translate_choice(self, choice: dict[str, Any]) -> list[StreamEvent]:
+        delta = choice["delta"]
+        events: list[StreamEvent] = []
+        if delta.get("content"):
+            events.append(TextDelta(text=delta["content"]))
+        for call in delta.get("tool_calls") or []:
+            index = call["index"]
+            function = call.get("function") or {}
+            if index not in self._started:
+                self._started.add(index)
+                events.append(ToolCallStart(index=index, id=call["id"], name=function["name"]))
+            if function.get("arguments"):
+                events.append(ToolCallArgumentsDelta(index=index, arguments=function["arguments"]))
+        if choice.get("finish_reason") is not None:
+            events.append(FinishEvent(finish_reason=_FINISH_REASONS.get(choice["finish_reason"])))
+        return events
 
 
 def _to_payload(request: Request) -> dict[str, object]:

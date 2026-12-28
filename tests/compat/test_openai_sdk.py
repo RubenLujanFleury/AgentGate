@@ -20,6 +20,7 @@ from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError
 from agentgate.core.stream import (
+    ErrorEvent,
     FinishEvent,
     StreamEvent,
     TextDelta,
@@ -125,6 +126,24 @@ def test_sdk_streams_text() -> None:
 
     assert "".join(choice.delta.content or "" for choice in choices) == "hello"
     assert choices[-1].finish_reason == "stop"
+
+
+def test_sdk_raises_when_the_stream_fails_midway() -> None:
+    events: list[StreamEvent] = [
+        TextDelta(text="hel"),
+        ErrorEvent(message="Upstream reported an error mid-stream"),
+    ]
+    client = _client(FakeBackend(streams=[events]))
+
+    stream = client.chat.completions.create(model=MODEL, messages=MESSAGES, stream=True)
+    received: list[str] = []
+    with pytest.raises(openai.APIError) as info:
+        for chunk in stream:
+            received.append(chunk.choices[0].delta.content or "")
+
+    # The text before the failure reached the SDK; the error came after it.
+    assert "".join(received) == "hel"
+    assert "Upstream reported an error mid-stream" in str(info.value)
 
 
 def test_sdk_stream_helper_accumulates_a_tool_call() -> None:

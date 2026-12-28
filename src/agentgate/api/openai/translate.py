@@ -32,10 +32,8 @@ def to_core_request(request: ChatRequest) -> Request:
     """Map a validated OpenAI request to the core model. Raises RequestRejected if unsupported."""
     if request.tool_choice not in (None, "auto"):
         raise RequestRejected("tool_choice", "only tool_choice 'auto' is supported for now")
-    if request.stream:
-        raise RequestRejected("stream", "streaming is not supported yet")
-    if request.stream_options is not None:
-        raise RequestRejected("stream_options", "stream_options is not supported yet")
+    if request.stream_options is not None and not request.stream:
+        raise RequestRejected("stream_options", "stream_options needs stream: true")
     if request.max_tokens is not None and request.max_completion_tokens is not None:
         raise RequestRejected(
             "max_completion_tokens", "send max_tokens or max_completion_tokens, not both"

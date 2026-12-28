@@ -51,6 +51,7 @@ def create_app(
     app.include_router(
         openai_router(
             backend.complete,
+            backend.stream,
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),

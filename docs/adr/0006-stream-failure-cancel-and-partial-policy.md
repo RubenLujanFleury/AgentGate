@@ -24,7 +24,7 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 - Reason: a client that has gone should not keep upstream spend running. 499 is the common code for "client closed request", so the ledger can tell it apart from an upstream failure.
 
 **Slow client.** A send to the client that stays blocked for 10 seconds ends the response. The writer closes the upstream call, and the row gets status 499 and `partial` set. The warning names the request as `chatcmpl-<request id>`, the same id the other stream log lines use.
-- Reason for a limit on one send, not on the whole stream: a healthy client takes each event as it arrives, so a burst of small events from one upstream read is not a stall. The limit is reached only when the client takes nothing for 10 seconds.
+- Reason for a limit on one send, not on the whole stream: a healthy client takes each event as it arrives, so a burst of small events from one upstream read is not a stall.
 - Reason for 10 seconds: a stalled client holds an upstream connection and memory. Ten seconds is a stall, not a slow rate. A client that is slow but keeps reading is cut only when one send waits this long.
 - No application buffer. The gateway does not read ahead of the client. Events wait in the server's transport buffer, and the writer's send blocks on it.
 - The 10 seconds is the constant `SEND_STALL_SECONDS` in `api/openai/streaming.py`. It is not configurable yet.

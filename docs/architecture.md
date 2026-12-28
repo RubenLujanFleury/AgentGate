@@ -33,7 +33,7 @@ the outside. Config is passed into constructors, never read from module globals.
 2. The bearer key check runs. A missing or wrong key returns 401 and stops here.
 3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field.
 4. The wire request translates to a core `Request`.
-5. The configured backend (`BACKEND`: `anthropic` or `openai_compat`) completes it and returns a core `Response`. Retries and the fallback (`resilience/retry.py`) wrap this call until the first chunk. Up to 3 tries on the backend for a failure with no status, a 429, or a 5xx. Then `FALLBACK_BACKEND`, if set, gets the same tries, but only for a model its `FALLBACK_SERVED_MODELS` lists. A timeout is never retried or failed over: it reaches the client at once. If the fallback fails, the client gets the primary's error.
+5. The configured backend (`BACKEND`: `anthropic` or `openai_compat`) completes it and returns a core `Response`. Retries and the fallback (`resilience/retry.py`) wrap this call until the first chunk. Up to 3 tries on the backend for a failure with no status, a 429, or a 5xx. Then `FALLBACK_BACKEND`, if set, gets the same tries with the same model name. A timeout is never retried or failed over: it reaches the client at once. If the fallback fails or cannot take the request, the client gets the primary's error. A request for a model not in `SERVED_MODELS` fails before any upstream call with a 404 and the code `model_not_found` (ADR 0007).
 6. The core response translates back to the OpenAI wire shape.
 7. A ledger row is written, whether the request succeeded or failed.
 
@@ -61,5 +61,6 @@ client (ADR 0006).
 - ADR 0004: a static gateway API key, to be replaced by per-key auth in Week 7.
 - ADR 0005: streams are normalized to core events, then written as OpenAI SSE.
 - ADR 0006: mid-stream failure, client disconnect, slow client, and partial usage policy.
+- ADR 0007: one model per request, no model fallback.
 
 Updated each week; the final version lands in Week 12.

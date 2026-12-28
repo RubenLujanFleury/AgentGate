@@ -1,0 +1,12 @@
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_01Kd3mR9sVb2Qe7WnH4cLp0X","type":"message","role":"assistant","model":"claude-haiku-5-5","stop_sequence":null,"usage":{"input_tokens":8,"output_tokens":1},"content":[],"stop_reason":null}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One, two"}}
+
+event: error
+data: {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+

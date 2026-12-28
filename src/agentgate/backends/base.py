@@ -24,8 +24,8 @@ class Backend(Protocol):
       and Week 3 cancels upstream work by cancelling the task.
 
     - `stream` yields core StreamEvents and ends with exactly one FinishEvent or
-      ErrorEvent, always last. At most one UsageEvent comes before it. Adapters get
-      this by wrapping their events in `end_with_terminal` (core/stream.py).
+      ErrorEvent, always last. Adapters get this by wrapping their events in
+      `end_with_terminal` (core/stream.py).
     - Closing the stream (`aclose()`) closes the upstream call.
 
     Failure modes: `complete` failures, and `stream` failures before upstream accepts

@@ -4,6 +4,8 @@ Client code changes only base_url and api_key, which is the promise in ADR 0003.
 The backend is scripted, so these tests make no network calls.
 """
 
+from collections.abc import AsyncGenerator
+
 import openai
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +19,13 @@ from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError
+from agentgate.core.stream import (
+    FinishEvent,
+    StreamEvent,
+    TextDelta,
+    ToolCallArgumentsDelta,
+    ToolCallStart,
+)
 from agentgate.core.types import Message, Request, Response, TextPart, ToolCallPart, Usage
 from agentgate.storage.ledger import InMemoryLedger
 
@@ -46,6 +55,9 @@ class _RateLimited:
     name = "fake"
 
     async def complete(self, request: Request) -> Response:
+        raise BackendError("slow down", status_code=429)
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         raise BackendError("slow down", status_code=429)
 
 
@@ -95,9 +107,43 @@ def test_rejected_field_raises_bad_request_naming_the_field() -> None:
     client = _client(FakeBackend([_reply()]))
 
     with pytest.raises(openai.BadRequestError) as info:
-        client.chat.completions.create(model=MODEL, messages=MESSAGES, stream=True)
+        client.chat.completions.create(model=MODEL, messages=MESSAGES, tool_choice="required")
 
-    assert "stream" in str(info.value)
+    assert "tool_choice" in str(info.value)
+
+
+def test_sdk_streams_text() -> None:
+    events: list[StreamEvent] = [
+        TextDelta(text="hel"),
+        TextDelta(text="lo"),
+        FinishEvent(finish_reason="stop"),
+    ]
+    client = _client(FakeBackend(streams=[events]))
+
+    stream = client.chat.completions.create(model=MODEL, messages=MESSAGES, stream=True)
+    choices = [chunk.choices[0] for chunk in stream]
+
+    assert "".join(choice.delta.content or "" for choice in choices) == "hello"
+    assert choices[-1].finish_reason == "stop"
+
+
+def test_sdk_stream_helper_accumulates_a_tool_call() -> None:
+    events: list[StreamEvent] = [
+        ToolCallStart(index=0, id="call_1", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments='{"city": '),
+        ToolCallArgumentsDelta(index=0, arguments='"Ottawa"}'),
+        FinishEvent(finish_reason="tool_calls"),
+    ]
+    client = _client(FakeBackend(streams=[events]))
+
+    with client.chat.completions.stream(model=MODEL, messages=MESSAGES) as stream:
+        message = stream.get_final_completion().choices[0].message
+
+    assert message.content is None
+    assert message.tool_calls
+    call = message.tool_calls[0]
+    assert (call.id, call.function.name) == ("call_1", "get_weather")
+    assert call.function.arguments == '{"city": "Ottawa"}'
 
 
 def test_wrong_key_raises_authentication_error() -> None:

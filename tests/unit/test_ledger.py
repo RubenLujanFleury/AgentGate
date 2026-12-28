@@ -109,7 +109,7 @@ def test_rejected_field_writes_a_400_row() -> None:
     ledger = InMemoryLedger()
 
     response = _client(_Backend(), ledger).post(
-        "/v1/chat/completions", json={**BODY, "stream": True}
+        "/v1/chat/completions", json={**BODY, "tool_choice": "required"}
     )
 
     assert response.status_code == 400

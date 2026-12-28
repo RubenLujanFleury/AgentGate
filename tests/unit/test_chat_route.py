@@ -85,13 +85,13 @@ def test_unknown_field_returns_400_envelope_naming_it() -> None:
 
 def test_unsupported_feature_returns_400_with_unsupported_parameter_code() -> None:
     response = _client(_RecordingBackend()).post(
-        "/v1/chat/completions", json={**BODY, "stream": True}
+        "/v1/chat/completions", json={**BODY, "tool_choice": "required"}
     )
 
     assert response.status_code == 400
     error = response.json()["error"]
     assert error["code"] == "unsupported_parameter"
-    assert "stream" in error["message"]
+    assert "tool_choice" in error["message"]
 
 
 def test_missing_messages_returns_400_envelope() -> None:

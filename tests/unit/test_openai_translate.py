@@ -123,11 +123,10 @@ def test_tools_map_to_core_tool_definitions() -> None:
     ("field", "value"),
     [
         ("tool_choice", "required"),
-        ("stream", True),
-        ("stream_options", {"include_usage": True}),
+        ("stream_options", {"include_usage": True}),  # only valid with stream: true
     ],
 )
-def test_fields_not_supported_yet_are_rejected_by_name(field: str, value: object) -> None:
+def test_unsupported_fields_are_rejected_by_name(field: str, value: object) -> None:
     with pytest.raises(RequestRejected) as excinfo:
         to_core_request(_request(**{field: value}))
 

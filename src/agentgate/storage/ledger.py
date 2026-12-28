@@ -24,6 +24,7 @@ class LedgerRow:
     time_to_first_token_ms: float | None  # None for non-streaming replies
     fallback_used: bool
     partial: bool
+    outcome: str | None = None  # "error" for an agent timeout; None otherwise (migration 0002)
 
 
 class Ledger(Protocol):

@@ -13,16 +13,18 @@ from psycopg_pool import AsyncConnectionPool
 from agentgate.storage.ledger import LedgerRow
 
 MIGRATION_0001 = (Path(__file__).parent / "migrations" / "0001_ledger.sql").read_text()
+MIGRATION_0002 = (Path(__file__).parent / "migrations" / "0002_outcome.sql").read_text()
 
 INSERT = """
 INSERT INTO ledger (
     request_id, key_id, ingress_format, requested_model, served_model, backend, status,
     input_tokens, output_tokens, cost, total_latency_ms, time_to_first_token_ms,
-    fallback_used, partial
+    fallback_used, partial, outcome
 ) VALUES (
     %(request_id)s, %(key_id)s, %(ingress_format)s, %(requested_model)s, %(served_model)s,
     %(backend)s, %(status)s, %(input_tokens)s, %(output_tokens)s, %(cost)s,
-    %(total_latency_ms)s, %(time_to_first_token_ms)s, %(fallback_used)s, %(partial)s
+    %(total_latency_ms)s, %(time_to_first_token_ms)s, %(fallback_used)s, %(partial)s,
+    %(outcome)s
 )
 """
 
@@ -57,6 +59,7 @@ class PostgresLedger:
                 await self._pool.open(wait=True)
                 async with self._pool.connection() as conn:
                     await conn.execute(MIGRATION_0001)
+                    await conn.execute(MIGRATION_0002)
             except Exception:
                 # A pool that failed to open is closed and can't be reopened, so the next
                 # request needs a fresh one or it fails with "pool already opened".

@@ -62,7 +62,11 @@ def openai_router(
         failed_usage: Usage | None = None
 
         async def record(
-            status: int, usage: Usage | None, served_model: str | None, partial: bool
+            status: int,
+            usage: Usage | None,
+            served_model: str | None,
+            partial: bool,
+            outcome: str | None = None,
         ) -> None:
             answered_by = backends[attempts.index]
             total = _sum_usage(failed_usage, usage)
@@ -82,6 +86,7 @@ def openai_router(
                     time_to_first_token_ms=first_token_ms,
                     fallback_used=attempts.index > 0,
                     partial=partial,
+                    outcome=outcome,
                 )
             )
 
@@ -125,10 +130,12 @@ def openai_router(
             head.append(first)
             return events, head
 
-        async def record_stream(status: int, usage: Usage | None, partial: bool) -> None:
+        async def record_stream(
+            status: int, usage: Usage | None, partial: bool, outcome: str | None
+        ) -> None:
             # The client already has its answer, so a ledger outage must not cut the stream.
             try:
-                await record(status, usage, body.model, partial)
+                await record(status, usage, body.model, partial, outcome)
             except Exception:
                 logger.exception("ledger write failed for stream request_id=%s", request_id)
 

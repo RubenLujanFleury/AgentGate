@@ -208,6 +208,38 @@ def test_stalled_client_is_cut_and_writes_one_partial_row(
     assert f"chatcmpl-{ledger.rows[0].request_id}" in caplog.text
 
 
+def test_stalled_client_row_has_outcome_error_and_logs_agent_timed_out(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(streaming, "SEND_STALL_SECONDS", 0.05)
+    ledger = InMemoryLedger()
+    backend = FakeBackend(streams=[[*(TextDelta(text="x") for _ in range(1000)), STOP]])
+
+    with caplog.at_level(logging.WARNING, logger="agentgate.stream"):
+        _asgi_post(_app(backend, ledger), BODY, stall_at=2)
+
+    assert [(row.status, row.partial, row.outcome) for row in ledger.rows] == [(499, True, "error")]
+    timed_out = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "agent timed out" in record.getMessage()
+    ]
+    assert len(timed_out) == 1
+
+
+def test_plain_disconnect_keeps_status_499_and_writes_no_outcome(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ledger = InMemoryLedger()
+    backend = FakeBackend(streams=[list(LONG_STREAM)])
+
+    with caplog.at_level(logging.WARNING, logger="agentgate.stream"):
+        _asgi_post(_app(backend, ledger), BODY, disconnect_at=1)
+
+    assert [(row.status, row.outcome) for row in ledger.rows] == [(499, None)]
+    assert "agent timed out" not in caplog.text
+
+
 def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
     backend = FakeBackend(streams=[list(LONG_STREAM)])
     ends: list[tuple[int, bool]] = []
@@ -218,7 +250,7 @@ def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
         checks += 1
         return checks > 1
 
-    async def on_end(status: int, usage: Usage | None, partial: bool) -> None:
+    async def on_end(status: int, usage: Usage | None, partial: bool, outcome: str | None) -> None:
         ends.append((status, partial))
 
     async def run() -> list[str]:

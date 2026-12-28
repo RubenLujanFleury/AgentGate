@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import agentgate.__main__ as entry
 from agentgate.__main__ import main
+from agentgate.api.app import create_app as real_create_app
 
 BASE = {
     "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
@@ -83,7 +84,6 @@ def test_main_builds_the_fallback_when_fallback_backend_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     received: list[dict[str, Any]] = []
-    real_create_app = entry.create_app
 
     def spy(settings: Any, backend: Any, **kwargs: Any) -> FastAPI:
         received.append(kwargs)
@@ -101,7 +101,6 @@ def test_main_builds_no_fallback_without_fallback_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     received: list[dict[str, Any]] = []
-    real_create_app = entry.create_app
 
     def spy(settings: Any, backend: Any, **kwargs: Any) -> FastAPI:
         received.append(kwargs)

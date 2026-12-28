@@ -247,10 +247,12 @@ def test_anthropic_error_event_ends_the_stream_and_is_only_logged(
     with caplog.at_level("WARNING", logger="agentgate.backends.anthropic"):
         events = _collect(_replay(START, _text("a"), error, _text("b"), STOP))
 
-    assert events[0] == TextDelta(text="a")
-    assert isinstance(events[1], ErrorEvent)
-    assert len(events) == 2
-    assert "Overloaded" not in events[1].message
+    # The usage seen before the error comes first (ADR 0006), then the error ends the stream.
+    seen = UsageEvent(usage=Usage(prompt_tokens=3, completion_tokens=1))
+    assert events[:2] == [TextDelta(text="a"), seen]
+    assert isinstance(events[2], ErrorEvent)
+    assert len(events) == 3
+    assert "Overloaded" not in events[2].message
     assert "overloaded_error: Overloaded" in caplog.text
 
 
@@ -270,7 +272,7 @@ def test_anthropic_malformed_event_becomes_an_error_event(body: bytes) -> None:
         _anthropic(lambda request: httpx.Response(200, content=_sse(START) + body + _sse(STOP)))
     )
 
-    assert [type(event) for event in events] == [ErrorEvent]
+    assert [type(event) for event in events] == [UsageEvent, ErrorEvent]
 
 
 def test_anthropic_event_split_across_chunks_with_unicode_line_breaks_is_kept_whole() -> None:
@@ -305,8 +307,9 @@ def test_anthropic_connection_lost_mid_stream_becomes_an_error_event() -> None:
     events = _collect(_anthropic(lambda request: httpx.Response(200, stream=_Upstream())))
 
     assert events[0] == TextDelta(text="a")
-    assert isinstance(events[1], ErrorEvent)
-    assert len(events) == 2
+    assert events[1] == UsageEvent(usage=Usage(prompt_tokens=3, completion_tokens=1))
+    assert isinstance(events[2], ErrorEvent)
+    assert len(events) == 3
 
 
 def test_closing_the_stream_closes_the_upstream_response() -> None:

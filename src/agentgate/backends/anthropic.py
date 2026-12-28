@@ -122,9 +122,14 @@ class AnthropicBackend:
                         yield event
                         if isinstance(event, FinishEvent):
                             return
+                # The body ended before message_stop, so the stream was cut.
+                for event in translator.partial_usage():
+                    yield event
         except httpx.RequestError:
             if not opened:
                 raise BackendError("Upstream request failed or timed out") from None
+            for event in translator.partial_usage():
+                yield event
             yield ErrorEvent(message="Upstream connection failed mid-stream")
 
     def _headers(self) -> dict[str, str]:
@@ -154,8 +159,23 @@ class _StreamTranslator:
             try:
                 events += self._translate(json.loads(line.removeprefix(b"data:")))
             except (AttributeError, KeyError, TypeError, ValueError):
-                events.append(ErrorEvent(message="Upstream sent a malformed stream event"))
+                events += [
+                    *self.partial_usage(),
+                    ErrorEvent(message="Upstream sent a malformed stream event"),
+                ]
         return events
+
+    def partial_usage(self) -> list[StreamEvent]:
+        """The counts seen so far, for a stream that is cut before message_stop.
+
+        Anthropic's counts are cumulative, so the latest ones are the tokens generated so far.
+        Empty until both are known: message_start carries both, so this is empty only
+        when the stream was cut before it.
+        """
+        if self._prompt_tokens is None or self._completion_tokens is None:
+            return []
+        usage = Usage(prompt_tokens=self._prompt_tokens, completion_tokens=self._completion_tokens)
+        return [UsageEvent(usage=usage)]
 
     def _translate(self, event: Any) -> list[StreamEvent]:
         match event["type"]:
@@ -174,7 +194,10 @@ class _StreamTranslator:
                 return self._finish()
             case "error":
                 logger.warning("upstream stream error %s", _error_detail(event))
-                return [ErrorEvent(message="Upstream reported an error mid-stream")]
+                return [
+                    *self.partial_usage(),
+                    ErrorEvent(message="Upstream reported an error mid-stream"),
+                ]
         # Pings, block stops, thinking, and event types added later carry nothing we use.
         return []
 

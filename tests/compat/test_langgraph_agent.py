@@ -1,4 +1,4 @@
-"""Compatibility: a LangGraph prebuilt ReAct agent finishes a task through the gateway.
+"""Compatibility: a LangChain create_agent ReAct agent finishes a task through the gateway.
 
 The agent's model is langchain-openai's ChatOpenAI, pointed at the gateway in process, so every
 model call crosses the OpenAI edge (ADR 0003). The backend is the scripted fake, which replays
@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
 from pydantic import SecretStr
 
 from agentgate.api.app import create_app
@@ -80,7 +80,7 @@ def _agent(script: list[Response], weather: BaseTool) -> tuple[Any, FakeBackend]
         http_client=TestClient(app),
         max_retries=0,
     )
-    return create_react_agent(model, [weather]), backend
+    return create_agent(model, [weather]), backend
 
 
 def test_agent_finishes_the_task_with_the_scripted_tool_call() -> None:
@@ -97,7 +97,7 @@ def test_agent_finishes_the_task_with_the_scripted_tool_call() -> None:
 
 
 def test_agent_stops_after_a_tool_error_instead_of_looping() -> None:
-    # The prebuilt agent re-raises a tool's exception rather than returning it to the model.
+    # The agent re-raises a tool's exception rather than returning it to the model.
     agent, backend = _agent(
         [_tool_call("flaky_weather", "call_1"), _text("never requested")], flaky_weather
     )

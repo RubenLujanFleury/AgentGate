@@ -318,6 +318,26 @@ def test_failure_after_the_first_chunk_sends_an_error_and_no_done() -> None:
     assert [row.status for row in ledger.rows] == [502]
 
 
+def test_a_timeout_after_the_first_chunk_sends_backend_timeout_and_no_done() -> None:
+    ledger = InMemoryLedger()
+    timed_out = ErrorEvent(message="Upstream timed out mid-stream", timeout=True)
+    backend = FakeBackend(streams=[[TextDelta(text="hel"), timed_out]])
+
+    response = _client(backend, ledger).post("/v1/chat/completions", json=BODY)
+
+    *chunks, last = [json.loads(data) for data in _data(response)]
+    assert _deltas(chunks) == [{"role": "assistant", "content": ""}, {"content": "hel"}]
+    assert last == {
+        "error": {
+            "message": "The backend timed out.",
+            "type": "api_error",
+            "code": "backend_timeout",
+        }
+    }
+    assert "[DONE]" not in response.text
+    assert [row.status for row in ledger.rows] == [502]
+
+
 def test_a_crash_mid_stream_is_not_recorded_as_a_success() -> None:
     class Crashing(FakeBackend):
         async def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:

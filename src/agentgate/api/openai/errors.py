@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 from agentgate.api.openai.auth import Unauthorized
 from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable, RequestRejected
 
+BACKEND_TIMEOUT_MESSAGE = "The backend timed out."
+
 
 def error_body(message: str, error_type: str, code: str | None) -> dict[str, object]:
     return {"error": {"message": message, "type": error_type, "code": code}}
@@ -63,5 +65,5 @@ def install_openai_error_handlers(app: FastAPI) -> None:
     async def _backend(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, BackendError)
         if isinstance(exc, BackendTimeout):
-            return _envelope(504, "The backend timed out.", "api_error", "backend_timeout")
+            return _envelope(504, BACKEND_TIMEOUT_MESSAGE, "api_error", "backend_timeout")
         return _envelope(backend_status(exc), str(exc), "api_error", None)

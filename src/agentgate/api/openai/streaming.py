@@ -15,7 +15,7 @@ import anyio
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Send
 
-from agentgate.api.openai.errors import error_body
+from agentgate.api.openai.errors import BACKEND_TIMEOUT_MESSAGE, error_body
 from agentgate.api.openai.translate import to_wire_usage
 from agentgate.core.stream import (
     ErrorEvent,
@@ -149,7 +149,12 @@ async def chat_completion_sse(
                     break
                 case ErrorEvent():
                     status, partial = 502, True
-                    closing.append(_sse(error_body(event.message, "api_error", None)))
+                    if event.timeout:
+                        # The status is already sent as 200, so the code is the only signal.
+                        body = error_body(BACKEND_TIMEOUT_MESSAGE, "api_error", "backend_timeout")
+                        closing.append(_sse(body))
+                    else:
+                        closing.append(_sse(error_body(event.message, "api_error", None)))
                     break
     except (GeneratorExit, asyncio.CancelledError):
         # Starlette closes or cancels the body when the client leaves, so this is a disconnect.

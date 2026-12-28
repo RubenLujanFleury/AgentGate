@@ -10,9 +10,9 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 
 ## Decision
 
-**Before the first content event.** The route reads events until the first content event (text or a tool call) and sends nothing before then. If the backend fails first, the response is a JSON error with its own status: an upstream 4xx/5xx passes through, anything else is 502. The ledger row records that status, no tokens unless the upstream reported some, and no first-token time.
+**Before the first content event.** The route reads events until the first content event (text or a tool call) and sends nothing before then. If the backend fails first, the response is a JSON error with its own status: an upstream 4xx/5xx passes through, anything else is 502. The ledger row records that status, the tokens the upstream reported (summed over every try), and no first-token time.
 - Reason: a client that has not yet seen a byte can still be given a clean error, so it should be.
-- Retry and fallback for this case (issue #27): up to 3 tries per backend, then the `FALLBACK_BACKEND`, in `resilience/retry.py`. Retries apply only in this window. Once a content event has been sent, no retry happens.
+- Retry and fallback for this case (issue #27): up to 3 tries per backend, then the `FALLBACK_BACKEND`, in `resilience/retry.py`. A failure with no status, a 429, or a 5xx is retried. A timeout is never retried or failed over. Retries apply only in this window. Once a content event has been sent, no retry happens.
 
 **Mid-stream failure.** The writer sends the chunks already sent, then one error object (`{"error": {"message", "type": "api_error", "code": null}}`), and no `data: [DONE]`. The ledger row has status 502 and `partial` set.
 - Reason: `[DONE]` means the answer is complete. Sending it after a failure would make a cut answer look finished. The error object uses the same envelope as the other OpenAI errors, so an SDK parses it the same way. Its `type` names the source.
@@ -68,6 +68,6 @@ The decisions below were fixed before the code (issue #18). Each one states its 
 
 ## When to revisit
 
-- Retries and fallbacks arrive with the resilience layer. Decide then whether a failure before the first event should retry on the same backend, on a fallback, or both.
+- Decided in issue #27 (`resilience/retry.py`): a failure before the first event retries on the same backend, then tries the fallback. Timeouts are never retried. Revisit if real traffic shows a timeout is worth one more try.
 - The ledger gets retries (see the note in `storage/postgres.py`). Then the policy for a failed write, streamed or not, can be one rule.
 - Real clients show the 10-second stall is wrong. Make it a setting and measure.

@@ -40,6 +40,8 @@ REQUEST = Request(model="m", messages=[Message(role="user", parts=[TextPart(text
 TEXT = "text"
 TOOL = "tool_call"
 FAILURE = "mid_stream_failure"
+# The message end_with_terminal adds when a source ends without a finish (core/stream.py).
+STREAM_ENDED_EARLY = "Upstream stream ended before it finished"
 
 # The events every backend must produce. An error's text is blanked by _shape, because each
 # provider words its own failure.
@@ -188,16 +190,21 @@ BACKEND_IDS = ["fake", "anthropic", "openai_compat"]
 def test_backend_gives_the_contract_events(
     backend: Callable[[str], Backend], scenario: str
 ) -> None:
-    assert _shape(_collect(backend(scenario))) == EXPECTED[scenario]
+    events = _collect(backend(scenario))
+
+    # A failure must come from the adapter's own error handling, not end_with_terminal's fallback.
+    assert ErrorEvent(message=STREAM_ENDED_EARLY) not in events
+    assert _shape(events) == EXPECTED[scenario]
 
 
 def _unknown_anthropic_events(body: bytes) -> set[str]:
-    names = {
-        line.removeprefix(b"event:").strip().decode()
+    # The adapter dispatches on the "type" inside each data payload, not on the event: line.
+    types = {
+        str(json.loads(line.removeprefix(b"data:"))["type"])
         for line in body.splitlines()
-        if line.startswith(b"event:")
+        if line.startswith(b"data:")
     }
-    return names - ANTHROPIC_EVENTS
+    return types - ANTHROPIC_EVENTS
 
 
 @pytest.mark.parametrize("scenario", [TEXT, TOOL, FAILURE])
@@ -208,6 +215,6 @@ def test_recorded_anthropic_fixture_has_only_known_event_types(scenario: str) ->
 
 
 def test_fixture_with_an_unknown_event_type_is_flagged() -> None:
-    body = b"event: message_stop_v2\ndata: {}\n\n"
+    body = b'event: message_stop\ndata: {"type": "message_stop_v2"}\n\n'
 
     assert _unknown_anthropic_events(body) == {"message_stop_v2"}

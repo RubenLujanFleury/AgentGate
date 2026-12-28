@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from langchain.agents import create_agent
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
@@ -18,7 +18,15 @@ from pydantic import SecretStr
 from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
-from agentgate.core.types import Message, Response, TextPart, ToolCallPart, Usage
+from agentgate.core.types import (
+    Message,
+    Request,
+    Response,
+    TextPart,
+    ToolCallPart,
+    ToolResultPart,
+    Usage,
+)
 from agentgate.storage.ledger import InMemoryLedger
 
 MODEL = "claude-haiku-5-5"
@@ -70,8 +78,20 @@ def _text(text: str) -> Response:
     )
 
 
-def _agent(script: list[Response], weather: BaseTool) -> tuple[Any, FakeBackend]:
-    backend = FakeBackend(script)
+class _RecordingBackend(FakeBackend):
+    """The scripted fake, plus a record of each request the gateway hands to the backend."""
+
+    def __init__(self, script: list[Response]) -> None:
+        super().__init__(script)
+        self.requests: list[Request] = []
+
+    async def complete(self, request: Request) -> Response:
+        self.requests.append(request)
+        return await super().complete(request)
+
+
+def _agent(script: list[Response], weather: BaseTool) -> tuple[Any, _RecordingBackend]:
+    backend = _RecordingBackend(script)
     app = create_app(SETTINGS, backend, served_models=(MODEL,), ledger=InMemoryLedger())
     model = ChatOpenAI(
         model=MODEL,
@@ -91,8 +111,23 @@ def test_agent_finishes_the_task_with_the_scripted_tool_call() -> None:
     result = agent.invoke(QUESTION)
 
     assert backend.script == []
+    # The model's tool call reaches the agent with the right name and arguments.
+    calls = [c for m in result["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
+    assert [(c["name"], c["args"], c["id"]) for c in calls] == [
+        ("get_weather", {"city": "Ottawa"}, "call_1")
+    ]
     tool_results = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert [m.content for m in tool_results] == ["18C"]
+    # The second request carries the tool call and its result back to the model, via the gateway.
+    assert len(backend.requests) == 2
+    sent = [part for m in backend.requests[1].messages for part in m.parts]
+    assert [p for p in sent if isinstance(p, ToolCallPart)] == [
+        ToolCallPart(id="call_1", name="get_weather", arguments={"city": "Ottawa"})
+    ]
+    assert [p for p in sent if isinstance(p, ToolResultPart)] == [
+        ToolResultPart(tool_call_id="call_1", content="18C")
+    ]
+    # The final answer is the scripted text, which quotes the tool's output.
     assert result["messages"][-1].content == "It is 18C in Ottawa."
 
 

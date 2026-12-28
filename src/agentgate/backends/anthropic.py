@@ -9,7 +9,7 @@ from typing import Any, Literal
 import httpx
 
 from agentgate.backends.sse import sse_data
-from agentgate.core.errors import BackendError, retry_after_seconds
+from agentgate.core.errors import BackendError, BackendTimeout, retry_after_seconds
 from agentgate.core.stream import (
     ErrorEvent,
     FinishEvent,
@@ -75,8 +75,10 @@ class AnthropicBackend:
                 headers=self._headers(),
                 timeout=self._timeout_seconds,
             )
+        except httpx.TimeoutException:
+            raise BackendTimeout("Upstream request timed out") from None
         except httpx.TransportError:
-            raise BackendError("Upstream request failed or timed out") from None
+            raise BackendError("Upstream request failed") from None
 
         if not 200 <= response.status_code < 300:
             _log_upstream_error(response)
@@ -128,9 +130,13 @@ class AnthropicBackend:
                         yield event
                         if isinstance(event, FinishEvent):
                             return
+        except httpx.TimeoutException:
+            if not opened:
+                raise BackendTimeout("Upstream request timed out") from None
+            yield ErrorEvent(message="Upstream timed out mid-stream", timeout=True)
         except httpx.RequestError:
             if not opened:
-                raise BackendError("Upstream request failed or timed out") from None
+                raise BackendError("Upstream request failed") from None
             yield ErrorEvent(message="Upstream connection failed mid-stream")
 
     def _headers(self) -> dict[str, str]:

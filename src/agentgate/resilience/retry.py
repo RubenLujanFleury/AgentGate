@@ -10,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 
 from agentgate.backends.base import Backend
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, BackendTimeout
 from agentgate.core.types import Request
 
 logger = logging.getLogger("agentgate.resilience")
@@ -26,7 +26,13 @@ RETRY_BACKOFF_SECONDS = 1.0
 
 
 def is_retryable(error: BackendError) -> bool:
-    """A failure that may pass: no HTTP status (dropped or timed out), 429, or a 5xx."""
+    """A failure that may pass: no HTTP status (dropped connection), 429, or a 5xx.
+
+    A timeout never passes this test. A plain call that timed out was often generated in full
+    upstream, so a retry would bill it again.
+    """
+    if isinstance(error, BackendTimeout):
+        return False
     status = error.status_code
     return status is None or status == 429 or status >= 500
 

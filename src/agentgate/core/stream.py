@@ -49,10 +49,15 @@ class FinishEvent(BaseModel):
 
 
 class ErrorEvent(BaseModel):
-    """The stream failed after it opened. `message` is safe to show to a client."""
+    """The stream failed after it opened. `message` is safe to show to a client.
+
+    `timeout` is True when the failure was an upstream timeout, so the route can classify it
+    before any content was sent.
+    """
 
     type: Literal["error"] = "error"
     message: str
+    timeout: bool = False
 
 
 StreamEvent = Annotated[

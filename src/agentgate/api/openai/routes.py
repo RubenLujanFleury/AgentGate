@@ -19,7 +19,7 @@ from agentgate.api.openai.schemas import ChatRequest, ChatResponse
 from agentgate.api.openai.streaming import CancellingStreamingResponse, chat_completion_sse
 from agentgate.api.openai.translate import to_core_request, to_wire_response
 from agentgate.backends.base import Backend
-from agentgate.core.errors import BackendError, RequestRejected
+from agentgate.core.errors import BackendError, BackendTimeout, RequestRejected
 from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
 from agentgate.core.types import Request, Response, Usage
 from agentgate.resilience.retry import Attempts
@@ -88,6 +88,8 @@ def openai_router(
                 first = await anext(events)
             if isinstance(first, ErrorEvent):
                 await events.aclose()
+                if first.timeout:
+                    raise BackendTimeout(first.message)
                 raise BackendError(first.message)
             if isinstance(first, TextDelta | ToolCallStart):
                 first_token_ms = (time.perf_counter() - started) * 1000

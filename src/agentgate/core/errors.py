@@ -18,6 +18,14 @@ class BackendError(Exception):
         self.retry_after = retry_after
 
 
+class BackendTimeout(BackendError):
+    """The upstream call timed out. Never retried or failed over, so the client gets it at once.
+
+    A timeout has no status code. It is its own class, so retry code cannot treat it as a
+    dropped connection by accident.
+    """
+
+
 def retry_after_seconds(value: str | None) -> float | None:
     """Parse a Retry-After header. Only the seconds form is read; a date or junk gives None.
 

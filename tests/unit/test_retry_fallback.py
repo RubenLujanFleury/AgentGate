@@ -7,6 +7,7 @@ Retry waits are stubbed by tests/conftest.py. A test that checks a wait records 
 
 import asyncio
 import json
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from agentgate.backends.anthropic import AnthropicBackend
 from agentgate.backends.fake import FakeBackend
 from agentgate.backends.openai_compat import OpenAICompatBackend
 from agentgate.config import Settings
-from agentgate.core.errors import BackendError, retry_after_seconds
+from agentgate.core.errors import BackendError, BackendTimeout, retry_after_seconds
 from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 from agentgate.resilience import retry
@@ -212,6 +213,49 @@ def test_retry_limit_on_a_plain_call_returns_the_last_status() -> None:
     assert len(backend.script) == 2
 
 
+def test_a_429_on_a_plain_call_is_retried() -> None:
+    backend = FakeBackend(script=[down(429), _reply()])
+
+    response = _client(backend).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 200
+    assert backend.script == []
+
+
+# --- timeouts: never retried, never failed over ---
+
+
+def test_a_timeout_on_a_plain_call_is_not_retried_or_failed_over() -> None:
+    primary = FakeBackend(script=[BackendTimeout("timed out"), _reply(), _reply()], name="primary")
+    fallback = FakeBackend(script=[_reply()], name="fallback")
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=PLAIN_BODY)
+
+    assert response.status_code == 502
+    assert len(primary.script) == 2  # one upstream call, so two replies are left
+    assert len(fallback.script) == 1  # the fallback was never called
+
+
+def test_a_timeout_before_the_first_chunk_is_not_retried_or_failed_over() -> None:
+    primary = FakeBackend(streams=[BackendTimeout("timed out"), GOOD], name="primary")
+    fallback = FakeBackend(streams=[GOOD], name="fallback")
+
+    response = _client(primary, fallback).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 502
+    assert len(primary.streams) == 1  # one upstream call
+    assert len(fallback.streams) == 1  # the fallback was never called
+
+
+def test_a_timeout_event_before_the_first_chunk_is_not_retried() -> None:
+    primary = FakeBackend(streams=[[ErrorEvent(message="timed out", timeout=True)], GOOD])
+
+    response = _client(primary).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 502
+    assert len(primary.streams) == 1
+
+
 # --- fallback ---
 
 
@@ -338,3 +382,59 @@ def test_retry_after_reads_only_the_seconds_form(header: str | None, seconds: fl
 
 def test_retry_after_as_a_date_is_not_read() -> None:
     assert retry_after_seconds("Wed, 21 Oct 2026 07:28:00 GMT") is None
+
+
+# --- adapters classify a timeout as BackendTimeout ---
+
+
+def _raise_timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("stalled", request=request)
+
+
+class _StallsAfterHeaders(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadTimeout("stalled")
+        yield b""  # makes this an async generator
+
+
+def _stalls_after_headers(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, stream=_StallsAfterHeaders())
+
+
+def _adapter(
+    name: str, handler: Callable[[httpx.Request], httpx.Response]
+) -> AnthropicBackend | OpenAICompatBackend:
+    transport = httpx.MockTransport(handler)
+    if name == "anthropic":
+        return AnthropicBackend(api_key="k", client=httpx.AsyncClient(transport=transport))
+    return OpenAICompatBackend(
+        base_url="http://upstream.test/v1", client=httpx.AsyncClient(transport=transport)
+    )
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai_compat"])
+def test_a_timeout_on_a_plain_call_is_a_backend_timeout(name: str) -> None:
+    with pytest.raises(BackendTimeout):
+        asyncio.run(_adapter(name, _raise_timeout).complete(REQUEST))
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai_compat"])
+def test_a_timeout_before_the_headers_is_a_backend_timeout(name: str) -> None:
+    async def open_stream() -> None:
+        async for _ in _adapter(name, _raise_timeout).stream(REQUEST):
+            pass
+
+    with pytest.raises(BackendTimeout):
+        asyncio.run(open_stream())
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai_compat"])
+def test_a_stall_after_the_headers_is_an_error_event_marked_as_a_timeout(name: str) -> None:
+    async def collect() -> list[StreamEvent]:
+        return [event async for event in _adapter(name, _stalls_after_headers).stream(REQUEST)]
+
+    events = asyncio.run(collect())
+
+    assert len(events) == 1
+    assert isinstance(events[0], ErrorEvent)
+    assert events[0].timeout is True

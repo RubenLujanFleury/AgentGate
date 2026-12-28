@@ -135,6 +135,11 @@ class _ChunkTranslator:
     def feed(self, data: bytes) -> list[StreamEvent]:
         try:
             chunk = json.loads(data)
+            # OpenRouter sends "error" with finish_reason "error" when its provider fails mid-reply.
+            if chunk.get("error") is not None or any(
+                choice.get("finish_reason") == "error" for choice in chunk.get("choices") or []
+            ):
+                return [ErrorEvent(message="Upstream reported an error mid-reply")]
             events: list[StreamEvent] = []
             if chunk.get("usage") is not None:
                 usage = chunk["usage"]

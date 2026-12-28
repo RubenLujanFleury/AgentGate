@@ -334,6 +334,30 @@ def test_unmapped_finish_reason_becomes_finish_with_no_reason() -> None:
     assert _collect(_backend(_stream_reply(body))) == [FinishEvent(finish_reason=None)]
 
 
+@pytest.mark.parametrize(
+    "error_chunk",
+    [
+        {
+            "id": "chatcmpl-1",
+            "error": {"message": "Provider disconnected", "code": 502},
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}],
+        },
+        _chunk({}, finish="error"),
+    ],
+)
+def test_upstream_error_chunk_becomes_an_error_event_not_a_finish(
+    error_chunk: dict[str, Any],
+) -> None:
+    body = _sse(_chunk({"content": "cut"}), error_chunk, _chunk({}, finish="stop")) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events[0] == TextDelta(text="cut")
+    assert isinstance(events[-1], ErrorEvent)
+    assert "Provider disconnected" not in events[-1].message
+    assert not any(isinstance(event, FinishEvent) for event in events)
+
+
 def test_upstream_closing_without_finish_reason_is_an_error() -> None:
     body = _sse(_chunk({"content": "cut"}), _usage_chunk(9, 4))
 

@@ -87,6 +87,10 @@ ANTHROPIC_EVENTS = {
     "ping",
     "error",
 }
+# The nested types the adapter reads: the delta types in _translate_delta and the content block
+# types in _translate and _from_messages_reply.
+ANTHROPIC_DELTA_TYPES = {"text_delta", "input_json_delta"}
+ANTHROPIC_BLOCK_TYPES = {"text", "tool_use"}
 
 TOOL_ARGUMENT_PIECES = ['{"location":', ' "San', " Francisc", "o,", ' CA"}']
 
@@ -199,12 +203,18 @@ def test_backend_gives_the_contract_events(
 
 def _unknown_anthropic_events(body: bytes) -> set[str]:
     # The adapter dispatches on the "type" inside each data payload, not on the event: line.
-    types = {
-        str(json.loads(line.removeprefix(b"data:"))["type"])
-        for line in body.splitlines()
-        if line.startswith(b"data:")
-    }
-    return types - ANTHROPIC_EVENTS
+    unknown: set[str] = set()
+    for line in body.splitlines():
+        if not line.startswith(b"data:"):
+            continue
+        event = json.loads(line.removeprefix(b"data:"))
+        if event["type"] not in ANTHROPIC_EVENTS:
+            unknown.add(event["type"])
+        if event["type"] == "content_block_delta":
+            unknown |= {event["delta"]["type"]} - ANTHROPIC_DELTA_TYPES
+        if event["type"] == "content_block_start":
+            unknown |= {event["content_block"]["type"]} - ANTHROPIC_BLOCK_TYPES
+    return unknown
 
 
 @pytest.mark.parametrize("scenario", [TEXT, TOOL, FAILURE])
@@ -218,3 +228,14 @@ def test_fixture_with_an_unknown_event_type_is_flagged() -> None:
     body = b'event: message_stop\ndata: {"type": "message_stop_v2"}\n\n'
 
     assert _unknown_anthropic_events(body) == {"message_stop_v2"}
+
+
+def test_fixture_with_an_unknown_nested_type_is_flagged() -> None:
+    body = (
+        b'event: content_block_start\ndata: {"type": "content_block_start", "index": 0, '
+        b'"content_block": {"type": "new_block"}}\n\n'
+        b'event: content_block_delta\ndata: {"type": "content_block_delta", "index": 0, '
+        b'"delta": {"type": "new_delta", "text": "x"}}\n\n'
+    )
+
+    assert _unknown_anthropic_events(body) == {"new_block", "new_delta"}

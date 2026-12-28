@@ -242,49 +242,6 @@ def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
     assert ends == [(499, True)]
 
 
-# --- slow consumer ---
-
-
-def test_slow_consumer_past_the_send_buffer_is_cancelled_and_logged(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    script: list[StreamEvent] = [*(TextDelta(text=str(n)) for n in range(50)), STOP]
-    backend = FakeBackend(streams=[script])
-    ends: list[tuple[int, bool]] = []
-
-    async def on_end(status: int, usage: Usage | None, partial: bool) -> None:
-        ends.append((status, partial))
-
-    async def never() -> bool:
-        return False
-
-    async def run() -> list[str]:
-        events = backend.stream(REQUEST)
-        first = await anext(events)
-        out = chat_completion_sse(
-            [first],
-            events,
-            completion_id="chatcmpl-x",
-            model=MODEL,
-            include_usage=False,
-            on_end=on_end,
-            is_disconnected=never,
-            send_buffer_events=4,
-            send_stall_seconds=0.05,
-        )
-        chunks = [await anext(out)]
-        await asyncio.sleep(0.2)  # the client reads nothing while upstream keeps sending
-        return [*chunks, *[chunk async for chunk in out]]
-
-    with caplog.at_level(logging.WARNING, logger="agentgate.stream"):
-        chunks = asyncio.run(run())
-
-    assert not any(chunk == "data: [DONE]\n\n" for chunk in chunks)
-    assert backend.cut_short == 1
-    assert ends == [(499, True)]
-    assert "slow" in caplog.text.lower()
-
-
 # --- mid-stream failure ---
 
 

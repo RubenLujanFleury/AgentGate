@@ -1,9 +1,8 @@
 """Write core stream events as OpenAI chat.completion.chunk server-sent events.
 
-Upstream events go through a bounded send buffer. A pump task reads the backend stream into
-the buffer, and the writer drains it. If the buffer stays full with no event taken for
-`send_stall_seconds`, the client is stalled: the upstream call is cancelled and the cut is
-logged. See ADR 0006.
+The writer reads the backend stream directly. A send that stays blocked for
+`SEND_STALL_SECONDS` is a stalled client: the response ends, the upstream call is cancelled,
+and the cut is logged. See ADR 0006.
 """
 
 import asyncio
@@ -11,7 +10,6 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
 
 import anyio
 from starlette.responses import StreamingResponse
@@ -33,10 +31,9 @@ from agentgate.core.types import FinishReason, Usage
 logger = logging.getLogger("agentgate.stream")
 
 # 499 is the de facto code for "client closed request". The gateway uses it when the client
-# left, or fell too far behind, so the ledger shows who ended the stream.
+# left or stalled, so the ledger shows who ended the stream.
 CLIENT_CLOSED = 499
-SEND_BUFFER_EVENTS = 256
-# How long the buffer may stay full before the client counts as stalled. A send that stays
+# How long one send may stay blocked before the client counts as stalled. A send that stays
 # blocked for this long ends the response.
 SEND_STALL_SECONDS = 10.0
 
@@ -52,8 +49,7 @@ class CancellingStreamingResponse(StreamingResponse):
     cancelled. Without this, the upstream call stays open until garbage collection.
 
     A send that stays blocked for `SEND_STALL_SECONDS` is a stalled client: the response ends,
-    and closing the body cancels upstream and writes the ledger row. The pump cannot do this
-    alone, because the writer is the one blocked in the send.
+    and closing the body cancels upstream and writes the ledger row.
     """
 
     def __init__(
@@ -92,8 +88,6 @@ async def chat_completion_sse(
     include_usage: bool,
     on_end: Callable[[int, Usage | None, bool], Awaitable[None]],
     is_disconnected: Callable[[], Awaitable[bool]],
-    send_buffer_events: int = SEND_BUFFER_EVENTS,
-    send_stall_seconds: float = SEND_STALL_SECONDS,
 ) -> AsyncGenerator[str, None]:
     """Yield the response body. `head` holds the events the caller already read from `rest`.
 
@@ -117,18 +111,13 @@ async def chat_completion_sse(
         return _sse({**head_obj, "choices": [choice], **usage_field})
 
     opening = next((event for event in head if not isinstance(event, UsageEvent)), None)
-    buffer: asyncio.Queue[StreamEvent | None] = asyncio.Queue()  # None marks the pump's end
-    room = asyncio.Semaphore(send_buffer_events)  # one slot per event not yet written out
-    for head_event in head:
-        await room.acquire()  # head is a few events, so this never waits
-        buffer.put_nowait(head_event)
-    pump = asyncio.create_task(
-        _pump(rest, buffer, room, send_buffer_events, send_stall_seconds, completion_id)
-    )
-
+    usage: Usage | None = None
+    for head_event in head:  # head was read before the response started, so its usage counts
+        if isinstance(head_event, UsageEvent):
+            usage = head_event.usage
+    head_events = iter(head)
     status = 200
     partial = False
-    usage: Usage | None = None
     closing: list[str] = []
     try:
         # content is null for a tool-only reply, as in to_wire_response.
@@ -139,12 +128,11 @@ async def chat_completion_sse(
                 status, partial = CLIENT_CLOSED, True
                 logger.info("client disconnected, cancelling upstream %s", completion_id)
                 break
-            event = await buffer.get()
+            event = next(head_events, None)
             if event is None:
-                if await pump:
-                    status, partial = CLIENT_CLOSED, True
-                break
-            room.release()
+                event = await anext(rest, None)
+            if event is None:
+                break  # the upstream ended
             match event:
                 case TextDelta():
                     yield chunk({"content": event.text})
@@ -172,51 +160,10 @@ async def chat_completion_sse(
         raise
     finally:
         with anyio.CancelScope(shield=True):
-            pump.cancel()
-            await asyncio.gather(pump, return_exceptions=True)
             await rest.aclose()
-            # Usage the upstream sent after the writer's last read is still in the buffer.
-            while not buffer.empty():
-                pending = buffer.get_nowait()
-                if isinstance(pending, UsageEvent):
-                    usage = pending.usage
             await on_end(status, usage, partial)
     for line in closing:
         yield line
-
-
-async def _pump(
-    rest: AsyncGenerator[StreamEvent, None],
-    buffer: asyncio.Queue[StreamEvent | None],
-    room: asyncio.Semaphore,
-    bound: int,
-    stall_seconds: float,
-    completion_id: str,
-) -> bool:
-    """Move upstream events into the send buffer. Returns True if the client stalled.
-
-    When the buffer is full the pump waits for the writer to take an event. If no slot frees
-    for `stall_seconds`, the upstream call is closed here, not when the writer finishes,
-    because the writer may be blocked in a send to the stalled client.
-    """
-    try:
-        async with aclosing(rest):
-            async for event in rest:
-                try:
-                    await asyncio.wait_for(room.acquire(), timeout=stall_seconds)
-                except TimeoutError:
-                    logger.warning(
-                        "slow client: send buffer of %d events stayed full for %.1f s, "
-                        "cancelling upstream %s",
-                        bound,
-                        stall_seconds,
-                        completion_id,
-                    )
-                    return True
-                buffer.put_nowait(event)
-        return False
-    finally:
-        buffer.put_nowait(None)  # the queue is unbounded, so this never blocks
 
 
 def _tool_call_delta(event: ToolCallStart | ToolCallArgumentsDelta) -> dict[str, object]:

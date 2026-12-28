@@ -7,8 +7,10 @@ streaming with its failure and cancel policy, and the request ledger. Not built 
 routing, retries and fallback, the Anthropic-format edge (`POST /v1/messages`), per-key
 auth, and pricing.
 
-The module-by-module allowed imports are enforced in CI by the `import-linter`
-contracts in `pyproject.toml`.
+`make check` runs `import-linter`, which enforces four contracts in `pyproject.toml`:
+`config` stays off FastAPI and `api`; `core` and `backends` stay off `api`; `storage`
+stays off `api`; and the two backend adapters do not import each other. The rest of
+the layer table below is the intended design and is not checked.
 
 ## Layers
 

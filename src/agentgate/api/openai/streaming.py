@@ -56,9 +56,12 @@ class CancellingStreamingResponse(StreamingResponse):
     alone, because the writer is the one blocked in the send.
     """
 
-    def __init__(self, content: AsyncGenerator[str, None], media_type: str) -> None:
+    def __init__(
+        self, content: AsyncGenerator[str, None], media_type: str, completion_id: str
+    ) -> None:
         super().__init__(content, media_type=media_type)
         self._body = content
+        self._completion_id = completion_id
 
     async def stream_response(self, send: Send) -> None:
         async def bounded_send(message: Message) -> None:
@@ -71,8 +74,9 @@ class CancellingStreamingResponse(StreamingResponse):
             await super().stream_response(bounded_send)
         except _SendStalled:
             logger.warning(
-                "slow client: a send stayed blocked for %.1f s, cancelling the stream",
+                "slow client: a send stayed blocked for %.1f s, cancelling upstream %s",
                 SEND_STALL_SECONDS,
+                self._completion_id,
             )
         finally:
             with anyio.CancelScope(shield=True):

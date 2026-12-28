@@ -102,11 +102,12 @@ def openai_router(
                     first_token_ms = (time.perf_counter() - started) * 1000
                 head.append(first)
                 streaming = True
+                completion_id = f"chatcmpl-{request_id}"
                 return CancellingStreamingResponse(
                     chat_completion_sse(
                         head,
                         events,
-                        completion_id=f"chatcmpl-{request_id}",
+                        completion_id=completion_id,
                         model=body.model,
                         include_usage=bool(
                             body.stream_options and body.stream_options.include_usage
@@ -115,6 +116,7 @@ def openai_router(
                         is_disconnected=http_request.is_disconnected,
                     ),
                     media_type="text/event-stream",
+                    completion_id=completion_id,
                 )
             reply = await complete(request)
             status = 200

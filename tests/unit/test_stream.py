@@ -286,6 +286,19 @@ def test_anthropic_malformed_event_becomes_an_error_event(body: bytes) -> None:
     assert [type(event) for event in events] == [UsageEvent, UsageEvent, ErrorEvent]
 
 
+def test_anthropic_malformed_token_count_becomes_an_error_event() -> None:
+    bad_start = {
+        "type": "message_start",
+        "message": {"usage": {"input_tokens": "x", "output_tokens": 1}},
+    }
+
+    events = _collect(
+        _anthropic(lambda request: httpx.Response(200, content=_sse(bad_start) + _sse(STOP)))
+    )
+
+    assert [type(event) for event in events] == [ErrorEvent]
+
+
 def test_anthropic_event_split_across_chunks_with_unicode_line_breaks_is_kept_whole() -> None:
     # JSON allows U+2028 and U+0085 unescaped, and str.splitlines() would cut the event there.
     text = "caf\u00e9\u2028next\u0085line"

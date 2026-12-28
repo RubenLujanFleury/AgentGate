@@ -3,6 +3,7 @@
 The backend is a recording stub, so these tests never call a model.
 """
 
+from collections.abc import AsyncGenerator
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from agentgate.api.app import create_app
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError
+from agentgate.core.stream import StreamEvent
 from agentgate.core.types import Message, Request, Response, TextPart, Usage
 from agentgate.storage.ledger import InMemoryLedger
 
@@ -42,6 +44,9 @@ class _Backend:
             finish_reason="stop",
             usage=Usage(prompt_tokens=3, completion_tokens=2),
         )
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        raise NotImplementedError
 
 
 def _client(backend: _Backend, ledger: InMemoryLedger) -> TestClient:

@@ -1,8 +1,9 @@
 """Specs for the core types. Parts are a discriminated union on `type`."""
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
+from agentgate.core.stream import StreamEvent
 from agentgate.core.types import Message, Request, TextPart, ToolCallPart, ToolResultPart
 
 
@@ -40,3 +41,23 @@ def test_unknown_part_type_is_rejected() -> None:
 def test_request_needs_at_least_one_message() -> None:
     with pytest.raises(ValidationError):
         Request(model="claude", messages=[])
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "text_delta"},
+        {"type": "tool_call_start", "index": 0, "id": "call_1"},
+        {"type": "tool_call_start", "id": "call_1", "name": "get_weather"},
+        {"type": "tool_call_arguments_delta", "arguments": "{}"},
+        {"type": "usage"},
+        {"type": "finish"},
+        {"type": "error"},
+        {"text": "no type"},
+    ],
+)
+def test_event_with_a_missing_required_field_is_rejected(event: dict[str, object]) -> None:
+    adapter: TypeAdapter[StreamEvent] = TypeAdapter(StreamEvent)
+
+    with pytest.raises(ValidationError):
+        adapter.validate_python(event)

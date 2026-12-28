@@ -1,12 +1,24 @@
 """Anthropic Messages API adapter."""
 
+import json
 import logging
 import time
-from typing import Literal
+from collections.abc import AsyncGenerator
+from typing import Any, Literal
 
 import httpx
 
 from agentgate.core.errors import BackendError
+from agentgate.core.stream import (
+    ErrorEvent,
+    FinishEvent,
+    StreamEvent,
+    TextDelta,
+    ToolCallArgumentsDelta,
+    ToolCallStart,
+    UsageEvent,
+    end_with_terminal,
+)
 from agentgate.core.types import (
     Message,
     Part,
@@ -23,6 +35,7 @@ logger = logging.getLogger("agentgate.backends.anthropic")
 
 # If calls start failing after this bump, fall back to "2023-06-01" and check the migration notes.
 _API_VERSION = "2026-10-21"
+_NO_DETAIL = "no parsable error body"
 _FINISH_REASONS: dict[str, Literal["stop", "length", "tool_calls"]] = {
     "end_turn": "stop",
     "stop_sequence": "stop",
@@ -53,12 +66,11 @@ class AnthropicBackend:
     async def complete(self, request: Request) -> Response:
         """Send one non-streaming request. Raises BackendError on any upstream failure."""
         payload = _to_messages_payload(request, self._default_max_tokens)
-        headers = {"x-api-key": self._api_key, "anthropic-version": _API_VERSION}
         try:
             response = await self._client.post(
                 f"{self._base_url}/v1/messages",
                 json=payload,
-                headers=headers,
+                headers=self._headers(),
                 timeout=self._timeout_seconds,
             )
         except httpx.TransportError:
@@ -78,15 +90,142 @@ class AnthropicBackend:
             raise BackendError("Upstream reply was not an object")
         return _from_messages_reply(reply, request.model)
 
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        """Send one streaming request. The call starts when the first event is awaited.
+
+        Raises BackendError if upstream can't be reached or refuses the request.
+        A failure after that is an ErrorEvent.
+        """
+        return end_with_terminal(self._stream_events(request))
+
+    async def _stream_events(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        payload = _to_messages_payload(request, self._default_max_tokens) | {"stream": True}
+        translator = _StreamTranslator()
+        opened = False
+        try:
+            async with self._client.stream(
+                "POST",
+                f"{self._base_url}/v1/messages",
+                json=payload,
+                headers=self._headers(),
+                timeout=self._timeout_seconds,
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    await response.aread()
+                    _log_upstream_error(response)
+                    raise BackendError(
+                        "Upstream returned an error status", status_code=response.status_code
+                    )
+                opened = True
+                async for chunk in response.aiter_bytes():
+                    for event in translator.feed(chunk):
+                        yield event
+                        if isinstance(event, FinishEvent):
+                            return
+        except httpx.RequestError:
+            if not opened:
+                raise BackendError("Upstream request failed or timed out") from None
+            yield ErrorEvent(message="Upstream connection failed mid-stream")
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-api-key": self._api_key, "anthropic-version": _API_VERSION}
+
+
+class _StreamTranslator:
+    """Turns one stream's Anthropic events into core events. Holds that stream's state."""
+
+    def __init__(self) -> None:
+        self._buffer = b""
+        self._tools: dict[int, int] = {}  # content block index -> tool call index
+        self._tools_with_arguments: set[int] = set()
+        self._prompt_tokens: int | None = None
+        self._completion_tokens: int | None = None
+        self._stop_reason: str | None = None
+
+    def feed(self, chunk: bytes) -> list[StreamEvent]:
+        # Not httpx's aiter_lines: it also splits on U+2028 and U+0085, which JSON text may hold.
+        *lines, self._buffer = (self._buffer + chunk).split(b"\n")
+        events: list[StreamEvent] = []
+        for line in lines:
+            # Anthropic sends each event's JSON on one data line and repeats the event
+            # name inside it, so the other SSE lines carry nothing new.
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                events += self._translate(json.loads(line.removeprefix(b"data:")))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                events.append(ErrorEvent(message="Upstream sent a malformed stream event"))
+        return events
+
+    def _translate(self, event: Any) -> list[StreamEvent]:
+        match event["type"]:
+            case "message_start":
+                self._read_usage(event["message"])
+            case "content_block_start" if event["content_block"]["type"] == "tool_use":
+                block = event["content_block"]
+                index = self._tools[event["index"]] = len(self._tools)
+                return [ToolCallStart(index=index, id=block["id"], name=block["name"])]
+            case "content_block_delta":
+                return self._translate_delta(event["index"], event["delta"])
+            case "message_delta":
+                self._read_usage(event)
+                self._stop_reason = event["delta"].get("stop_reason")
+            case "message_stop":
+                return self._finish()
+            case "error":
+                logger.warning("upstream stream error %s", _error_detail(event))
+                return [ErrorEvent(message="Upstream reported an error mid-stream")]
+        # Pings, block stops, thinking, and event types added later carry nothing we use.
+        return []
+
+    def _translate_delta(self, block_index: int, delta: Any) -> list[StreamEvent]:
+        if delta["type"] == "text_delta" and delta["text"] != "":
+            return [TextDelta(text=delta["text"])]
+        if delta["type"] == "input_json_delta" and delta["partial_json"] != "":
+            index = self._tools.get(block_index)
+            if index is not None:
+                self._tools_with_arguments.add(index)
+                return [ToolCallArgumentsDelta(index=index, arguments=delta["partial_json"])]
+        return []
+
+    def _read_usage(self, holder: Any) -> None:
+        # Counts are cumulative, so the latest one wins.
+        usage = holder.get("usage") or {}
+        self._prompt_tokens = usage.get("input_tokens", self._prompt_tokens)
+        self._completion_tokens = usage.get("output_tokens", self._completion_tokens)
+
+    def _finish(self) -> list[StreamEvent]:
+        reason = _FINISH_REASONS.get(self._stop_reason) if self._stop_reason else None
+        events: list[StreamEvent] = []
+        if reason == "tool_calls":
+            # A tool that takes no input streams no JSON at all.
+            events += [
+                ToolCallArgumentsDelta(index=index, arguments="{}")
+                for index in self._tools.values()
+                if index not in self._tools_with_arguments
+            ]
+        if self._prompt_tokens is not None and self._completion_tokens is not None:
+            usage = Usage(
+                prompt_tokens=self._prompt_tokens, completion_tokens=self._completion_tokens
+            )
+            events.append(UsageEvent(usage=usage))
+        return [*events, FinishEvent(finish_reason=reason)]
+
 
 def _log_upstream_error(response: httpx.Response) -> None:
     """Log Anthropic's error type and message for operators. Never logs the request or the key."""
     try:
-        error = response.json()["error"]
-        detail = f"{error['type']}: {error['message']}"
-    except (ValueError, KeyError, TypeError):
-        detail = "no parsable error body"
-    logger.warning("upstream status=%s %s", response.status_code, detail[:300])
+        detail = _error_detail(response.json())
+    except ValueError:
+        detail = _NO_DETAIL
+    logger.warning("upstream status=%s %s", response.status_code, detail)
+
+
+def _error_detail(body: Any) -> str:
+    try:
+        return f"{body['error']['type']}: {body['error']['message']}"[:300]
+    except (KeyError, TypeError):
+        return _NO_DETAIL
 
 
 def _to_messages_payload(request: Request, default_max_tokens: int) -> dict[str, object]:

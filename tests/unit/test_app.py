@@ -1,9 +1,12 @@
 """Specs for the Week 1 HTTP endpoints. These fail until create_app is implemented."""
 
+from collections.abc import AsyncGenerator
+
 from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
 from agentgate.config import Settings
+from agentgate.core.stream import StreamEvent
 from agentgate.core.types import Request, Response
 
 SETTINGS = Settings(
@@ -21,6 +24,9 @@ class _UnusedBackend:
 
     async def complete(self, request: Request) -> Response:
         raise RuntimeError("the health and version tests should not reach the backend")
+
+    def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        raise NotImplementedError
 
 
 def test_health_returns_200() -> None:

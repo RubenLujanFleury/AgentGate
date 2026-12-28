@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+FinishReason = Literal["stop", "length", "tool_calls"]
+
 
 class TextPart(BaseModel):
     type: Literal["text"] = "text"
@@ -60,5 +62,5 @@ class Response(BaseModel):
     model: str
     created: int = Field(..., ge=0)
     message: Message
-    finish_reason: Literal["stop", "length", "tool_calls"] | None = None
+    finish_reason: FinishReason | None = None
     usage: Usage

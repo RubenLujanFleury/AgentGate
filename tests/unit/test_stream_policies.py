@@ -20,6 +20,7 @@ from agentgate.api.app import create_app
 from agentgate.api.openai import streaming
 from agentgate.api.openai.streaming import chat_completion_sse
 from agentgate.backends.anthropic import AnthropicBackend
+from agentgate.backends.base import Backend
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta, UsageEvent
@@ -56,7 +57,7 @@ class _BrokenLedger(InMemoryLedger):
         raise RuntimeError("database is down")
 
 
-def _app(backend: FakeBackend, ledger: InMemoryLedger) -> FastAPI:
+def _app(backend: Backend, ledger: InMemoryLedger) -> FastAPI:
     return create_app(SETTINGS, backend, served_models=(MODEL,), ledger=ledger)
 
 

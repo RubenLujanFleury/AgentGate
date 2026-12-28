@@ -15,7 +15,7 @@ from contextlib import aclosing
 
 import anyio
 from starlette.responses import StreamingResponse
-from starlette.types import Send
+from starlette.types import Message, Send
 
 from agentgate.api.openai.errors import error_body
 from agentgate.api.openai.translate import to_wire_usage
@@ -41,12 +41,19 @@ SEND_BUFFER_EVENTS = 256
 SEND_STALL_SECONDS = 10.0
 
 
+class _SendStalled(Exception):
+    """Raised out of a send that stayed blocked for the stall limit."""
+
 
 class CancellingStreamingResponse(StreamingResponse):
     """A StreamingResponse that closes its body when sending stops, even on a disconnect.
 
     Starlette drops the body iterator without closing it when a send fails or the task is
     cancelled. Without this, the upstream call stays open until garbage collection.
+
+    A send that stays blocked for `SEND_STALL_SECONDS` is a stalled client: the response ends,
+    and closing the body cancels upstream and writes the ledger row. The pump cannot do this
+    alone, because the writer is the one blocked in the send.
     """
 
     def __init__(self, content: AsyncGenerator[str, None], media_type: str) -> None:
@@ -54,8 +61,19 @@ class CancellingStreamingResponse(StreamingResponse):
         self._body = content
 
     async def stream_response(self, send: Send) -> None:
+        async def bounded_send(message: Message) -> None:
+            with anyio.move_on_after(SEND_STALL_SECONDS) as timer:
+                await send(message)
+            if timer.cancelled_caught:
+                raise _SendStalled
+
         try:
-            await super().stream_response(send)
+            await super().stream_response(bounded_send)
+        except _SendStalled:
+            logger.warning(
+                "slow client: a send stayed blocked for %.1f s, cancelling the stream",
+                SEND_STALL_SECONDS,
+            )
         finally:
             with anyio.CancelScope(shield=True):
                 await self._body.aclose()
@@ -153,6 +171,11 @@ async def chat_completion_sse(
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
             await rest.aclose()
+            # Usage the upstream sent after the writer's last read is still in the buffer.
+            while not buffer.empty():
+                pending = buffer.get_nowait()
+                if isinstance(pending, UsageEvent):
+                    usage = pending.usage
             await on_end(status, usage, partial)
     for line in closing:
         yield line

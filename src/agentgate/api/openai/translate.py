@@ -25,6 +25,7 @@ from agentgate.core.types import (
     ToolDefinition,
     ToolResultPart,
 )
+from agentgate.core.types import Usage as CoreUsage
 
 
 def to_core_request(request: ChatRequest) -> Request:
@@ -75,11 +76,15 @@ def to_wire_response(response: Response) -> ChatResponse:
         created=response.created,
         model=response.model,
         choices=[Choice(index=0, message=message, finish_reason=response.finish_reason)],
-        usage=Usage(
-            prompt_tokens=response.usage.prompt_tokens,
-            completion_tokens=response.usage.completion_tokens,
-            total_tokens=response.usage.prompt_tokens + response.usage.completion_tokens,
-        ),
+        usage=to_wire_usage(response.usage),
+    )
+
+
+def to_wire_usage(usage: CoreUsage) -> Usage:
+    return Usage(
+        prompt_tokens=usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens,
+        total_tokens=usage.prompt_tokens + usage.completion_tokens,
     )
 
 

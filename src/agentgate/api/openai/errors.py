@@ -3,8 +3,6 @@
 Installed on the app so every failure the OpenAI routes can hit comes back in this shape.
 """
 
-from typing import Any
-
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -13,11 +11,12 @@ from agentgate.api.openai.auth import Unauthorized
 from agentgate.core.errors import BackendError, RequestRejected
 
 
+def error_body(message: str, error_type: str, code: str | None) -> dict[str, object]:
+    return {"error": {"message": message, "type": error_type, "code": code}}
+
+
 def _envelope(status: int, message: str, error_type: str, code: str | None) -> JSONResponse:
-    body: dict[str, Any] = {
-        "error": {"message": message, "type": error_type, "code": code},
-    }
-    return JSONResponse(body, status_code=status)
+    return JSONResponse(error_body(message, error_type, code), status_code=status)
 
 
 def backend_status(exc: BackendError) -> int:

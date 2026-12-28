@@ -1,21 +1,31 @@
 """Errors shared by the ingress layers and the backend adapters."""
 
+from agentgate.core.types import Usage
+
 
 class BackendError(Exception):
     """An upstream model call failed. `status_code` is None when there was no HTTP status.
 
     `retry_after` is the upstream's Retry-After in seconds, when it sent one as a number.
+    `usage` is what the upstream reported before it failed, when the reply was billed but
+    could not be used. The ledger adds it to the request's tokens.
     """
 
     status_code: int | None
     retry_after: float | None
+    usage: Usage | None
 
     def __init__(
-        self, message: str, status_code: int | None = None, retry_after: float | None = None
+        self,
+        message: str,
+        status_code: int | None = None,
+        retry_after: float | None = None,
+        usage: Usage | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after = retry_after
+        self.usage = usage
 
 
 class BackendTimeout(BackendError):

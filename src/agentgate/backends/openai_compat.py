@@ -84,7 +84,12 @@ class OpenAICompatBackend:
             reply = response.json()
         except ValueError:
             raise BackendError("Upstream reply was not JSON") from None
-        return _from_reply(reply, request.model)
+        try:
+            return _from_reply(reply, request.model)
+        except BackendError as exc:
+            # The upstream billed this reply even though it cannot be used.
+            exc.usage = _reported_usage(reply)
+            raise
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         """Send one streaming request. The call starts when the first event is awaited.
@@ -245,6 +250,19 @@ def _to_wire_message(message: Message) -> dict[str, object]:
     if calls:
         wire["tool_calls"] = calls
     return wire
+
+
+def _reported_usage(reply: object) -> Usage | None:
+    """The usage a reply reports, when both counts are whole and not negative. Else None."""
+    usage = reply.get("usage") if isinstance(reply, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if not (isinstance(prompt, int) and isinstance(completion, int)):
+        return None
+    if prompt < 0 or completion < 0:
+        return None
+    return Usage(prompt_tokens=prompt, completion_tokens=completion)
 
 
 def _from_reply(reply: object, model: str) -> Response:

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
 from agentgate.backends.anthropic import AnthropicBackend
+from agentgate.backends.base import Backend
 from agentgate.backends.fake import FakeBackend
 from agentgate.backends.openai_compat import OpenAICompatBackend
 from agentgate.config import Settings
@@ -79,7 +80,7 @@ def _reply() -> Response:
 
 
 def _client(
-    primary: FakeBackend, fallback: FakeBackend | None = None, ledger: InMemoryLedger | None = None
+    primary: Backend, fallback: Backend | None = None, ledger: InMemoryLedger | None = None
 ) -> TestClient:
     app = create_app(
         SETTINGS,
@@ -431,6 +432,45 @@ def test_an_attempt_that_reports_no_usage_adds_nothing() -> None:
     _client(primary, ledger=ledger).post("/v1/chat/completions", json=STREAM_BODY)
 
     assert [(r.input_tokens, r.output_tokens) for r in ledger.rows] == [(4, 1)]
+
+
+# --- usage of a plain reply the gateway cannot use ---
+
+# Each reply reports usage (10 in, 5 out) but has no content the gateway can read.
+UNUSABLE_REPLY: dict[str, dict[str, Any]] = {
+    "openai_compat": {"id": "c1", "usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+    "anthropic": {"id": "msg_1", "usage": {"input_tokens": 10, "output_tokens": 5}},
+}
+GOOD_REPLY: dict[str, dict[str, Any]] = {
+    "openai_compat": {
+        "id": "c2",
+        "choices": [{"message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+    },
+    "anthropic": {
+        "id": "msg_2",
+        "content": [{"type": "text", "text": "hi"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    },
+}
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai_compat"])
+def test_usage_of_an_unusable_200_is_added_to_the_row(name: str) -> None:
+    replies = iter([UNUSABLE_REPLY[name], GOOD_REPLY[name]])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=next(replies))
+
+    ledger = InMemoryLedger()
+
+    response = _client(_adapter(name, handler), ledger=ledger).post(
+        "/v1/chat/completions", json=PLAIN_BODY
+    )
+
+    assert response.status_code == 200
+    assert [(r.input_tokens, r.output_tokens) for r in ledger.rows] == [(13, 7)]
 
 
 # --- adapters pass Retry-After through ---

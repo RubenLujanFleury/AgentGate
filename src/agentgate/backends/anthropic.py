@@ -94,7 +94,12 @@ class AnthropicBackend:
             raise BackendError("Upstream reply was not JSON") from None
         if not isinstance(reply, dict):
             raise BackendError("Upstream reply was not an object")
-        return _from_messages_reply(reply, request.model)
+        try:
+            return _from_messages_reply(reply, request.model)
+        except BackendError as exc:
+            # The upstream billed this reply even though it cannot be used.
+            exc.usage = _reported_usage(reply)
+            raise
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         """Send one streaming request. The call starts when the first event is awaited.
@@ -297,6 +302,19 @@ def _to_anthropic_tool(tool: ToolDefinition) -> dict[str, object]:
         "description": tool.description,
         "input_schema": tool.parameters or {"type": "object", "properties": {}},
     }
+
+
+def _reported_usage(reply: dict[str, object]) -> Usage | None:
+    """The usage a reply reports, when both counts are whole and not negative. Else None."""
+    usage = reply.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    prompt, completion = usage.get("input_tokens"), usage.get("output_tokens")
+    if not (isinstance(prompt, int) and isinstance(completion, int)):
+        return None
+    if prompt < 0 or completion < 0:
+        return None
+    return Usage(prompt_tokens=prompt, completion_tokens=completion)
 
 
 def _from_messages_reply(reply: dict[str, object], model: str) -> Response:

@@ -85,6 +85,15 @@ def openai_router(
                 )
             )
 
+        async def complete_once(backend: Backend, request: Request) -> Response:
+            # A plain reply that cannot be used was still billed. Its usage joins the row.
+            nonlocal failed_usage
+            try:
+                return await backend.complete(request)
+            except BackendError as exc:
+                failed_usage = _sum_usage(failed_usage, exc.usage)
+                raise
+
         async def open_stream(
             backend: Backend, request: Request
         ) -> tuple[AsyncGenerator[StreamEvent, None], list[StreamEvent]]:
@@ -152,7 +161,7 @@ def openai_router(
                     media_type="text/event-stream",
                     completion_id=completion_id,
                 )
-            reply = await attempts.run(request, lambda backend: backend.complete(request))
+            reply = await attempts.run(request, lambda backend: complete_once(backend, request))
             status = 200
             return to_wire_response(reply)
         except RequestRejected:

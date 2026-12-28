@@ -5,7 +5,7 @@ resilience, rate limits, and an eval harness that gates changes in CI.
 
 Status: Week 2 in progress. Health endpoints, the OpenAI-format chat and models
 routes, and gateway API key auth are in place. Routing, more backends, and the
-rest arrive week by week; see `CHANGELOG.md`.
+rest arrive in later steps.
 
 ## Layout
 

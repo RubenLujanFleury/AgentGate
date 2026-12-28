@@ -31,8 +31,8 @@ The two adapters do not import each other.
 
 1. The request ID middleware assigns an ID and stores it on the request.
 2. The bearer key check runs. A missing or wrong key returns 401 and stops here.
-3. The body parses into OpenAI wire types. Fields the gateway does not support return 400 and name the field. `tool_choice` other than `auto` is rejected, and `stream_options` without `stream: true` is rejected.
-4. The wire request translates to a core `Request`.
+3. The body parses into OpenAI wire types. A body that fails parsing returns 400 and names the field, and writes no ledger row.
+4. The wire request translates to a core `Request`. `tool_choice` other than `auto` and `stream_options` without `stream: true` are rejected here with 400, and that 400 is written to the ledger like any other request that reaches the route.
 5. The configured backend completes it. Without `stream: true`, `complete()` returns a core `Response`. With it, `stream()` returns core stream events (see Streaming below).
 6. The core response translates back to the OpenAI wire shape. Tool calls come back as `tool_calls` on the message.
 7. A ledger row is written, whether the request succeeded or failed. A stream that fails before its first content is recorded like a non-streamed request. A stream that has started writes its row when it ends (see Streaming).
@@ -55,8 +55,9 @@ docstring names OpenAI, OpenRouter, and Ollama. Ollama needs no key, so no
 `Authorization` header is sent when the key is unset.
 
 - `complete()` sends one request. A transport error or timeout becomes a `BackendError`
-  with no status (502). A non-2xx reply becomes a `BackendError` with the upstream status,
-  which passes through. A reply that is not JSON, or lacks the expected fields, is an error.
+  with no status (502). A non-2xx reply becomes a `BackendError` with the upstream status.
+  A 4xx or 5xx status passes through; any other non-2xx status (such as a 3xx) becomes 502.
+  A reply that is not JSON, or lacks the expected fields, is an error.
 - `stream()` sends the same request with `stream: true` and `stream_options.include_usage`.
   The HTTP call opens on the first event that is read. A non-2xx reply before the stream
   opens raises `BackendError`. A transport error before the stream opens also raises

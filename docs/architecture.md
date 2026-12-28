@@ -56,6 +56,17 @@ exists. Time to first token is set for streamed replies. `partial` is set when a
 stream was cut short by an upstream failure, a client disconnect, or a stalled
 client (ADR 0006).
 
+`outcome` (migration `0002_outcome.sql`, nullable text) gives the reason where the status
+does not. `error` marks an agent timeout: the client stalled, and the gateway cut the stream
+and logged `agent timed out` at WARNING. Its status is 499 and `partial` is set, as for any
+cut. Every other row has no outcome, including a plain client disconnect, which stays 499
+with `outcome` NULL. Rows written before migration 0002 have no outcome.
+
+Upstream timeouts (connect, pool, read, write) are never retried or failed over. Before the
+first chunk they answer 504 with the code `backend_timeout`, and the row status is 504. After
+the first chunk the status is already sent as 200, so the stream ends with an error object
+whose code is `backend_timeout`, and the row status is 502.
+
 ## Decisions
 
 - ADR 0002: httpx for upstream model calls.

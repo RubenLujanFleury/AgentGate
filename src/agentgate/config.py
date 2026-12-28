@@ -15,7 +15,8 @@ class Settings:
     database_url: Postgres connection string.
     gateway_api_key: the key clients must send as Authorization: Bearer. Hidden from repr.
     backend: which adapter serves requests: "anthropic" or "openai_compat".
-    served_models: the model names GET /v1/models advertises.
+    served_models: the model names GET /v1/models advertises. A request for any other name
+        gets a 404 (model_not_found) before any upstream call.
     anthropic_api_key: key for the Anthropic API. Hidden from repr.
     openai_compat_base_url: base URL of an OpenAI-compatible endpoint, including /v1.
     openai_compat_api_key: optional key for that endpoint. Hidden from repr.

@@ -19,7 +19,7 @@ If the fallback cannot take the request (for example, it does not support tools)
 ## Consequences
 
 - A model the gateway does not serve is reported by name, with the code `model_not_found`, and costs nothing upstream.
-- A fallback works only when its backend serves the same model name. An operator who runs a fallback with other names has to add them to `SERVED_MODELS` on that backend, or accept that the fallback never answers for those requests.
+- A fallback answers only for names in `SERVED_MODELS`, and only when its backend serves the same name. There is one list, not one per backend. A listed name that the fallback does not serve fails there, and the client gets the primary's error.
 - There is one model list. No setting exists for a fallback's models.
 
 ## Alternatives considered

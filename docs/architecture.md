@@ -36,7 +36,7 @@ The two adapters do not import each other.
 4. The wire request translates to a core `Request`.
 5. The configured backend completes it. Without `stream: true`, `complete()` returns a core `Response`. With it, `stream()` returns core stream events (see Streaming below).
 6. The core response translates back to the OpenAI wire shape. Tool calls come back as `tool_calls` on the message.
-7. A ledger row is written, whether the request succeeded or failed. For a stream, the row is written when the stream ends (see Streaming).
+7. A ledger row is written, whether the request succeeded or failed. A stream that fails before its first content is recorded like a non-streamed request. A stream that has started writes its row when it ends (see Streaming).
 
 Errors from the backend are mapped to the OpenAI envelope in one place
 (`api/openai/errors.py`). Upstream 4xx and 5xx statuses pass through; other
@@ -70,14 +70,16 @@ docstring names OpenAI, OpenRouter, and Ollama. Ollama needs no key, so no
   The core model expects them to count from 0 in start order. This holds for upstreams that
   number them that way, which the adapter assumes and does not check.
 - A tool that streams no arguments gets an empty `{}` argument delta when the finish reason
-  is `tool_calls`, so the client always receives JSON text.
+  is `tool_calls`, so the client receives JSON text. With `stop` or `length` it gets no such
+  delta, and its arguments stay empty.
 - An upstream chunk with an `error` field, or `finish_reason: "error"` (OpenRouter sends this
   when its provider fails mid-reply), becomes an `ErrorEvent`. A chunk that cannot be parsed
   becomes an `ErrorEvent` too.
 - A `[DONE]` line ends the stream. If the stream ends without a finish, the core layer
   supplies an `ErrorEvent`.
-- The HTTP timeout is 30 seconds per call. The registry does not pass a different value,
-  and there is no setting for it.
+- The HTTP timeout is 30 seconds for each network operation (connect, read, write, and pool
+  wait), not a limit on the whole call, so a stream that keeps sending can run longer. The
+  registry does not pass a different value, and there is no setting for it.
 
 ### `anthropic`
 
@@ -120,20 +122,23 @@ Closing the wrapper closes the source, which closes the upstream HTTP call.
   sends a finish chunk, then a usage chunk when `stream_options.include_usage` is set and a usage
   event was seen, then `data: [DONE]`.
 - On an `ErrorEvent` it sends one error object in the OpenAI envelope and no `[DONE]`. The
-  status is 502.
+  ledger row records status 502. The HTTP status is already 200, because the headers went out
+  with the first content.
 - Before each chunk the writer checks `request.is_disconnected()`. A disconnect ends the stream
   with status 499. Starlette also cancels the body when the client leaves, and that takes the
   same path.
 - `CancellingStreamingResponse` gives each send `SEND_STALL_SECONDS` (10 s). A send that stays
   blocked that long ends the response as a stalled client, with status 499 and a warning log
-  that names `chatcmpl-<request id>`. The body is closed on every exit, which closes upstream.
+  that names `chatcmpl-<request id>`. Once sending starts, the body is closed on every exit,
+  which closes upstream. A client that leaves before the body starts is not handled (ADR 0006).
 - The writer has no application buffer. Events wait in the server's transport buffer, and a
   send blocks on it.
 
 ### Ledger for streams
 
 The stream writes its own ledger row once, when it ends. The row is written before the
-closing lines are sent, because clients hang up after `[DONE]`.
+closing lines are sent, because clients hang up after `[DONE]`. A stream that fails before its
+first content has no row of its own: the route writes it, as for a non-streamed request.
 
 | How the stream ended | Status | `partial` |
 |---|---|---|
@@ -145,6 +150,9 @@ closing lines are sent, because clients hang up after `[DONE]`.
 The row carries the usage the upstream reported before the cut. Nothing is estimated.
 If the ledger write itself fails during a stream, the error is logged with its traceback and
 the stream still completes. Non-streamed requests still fail when their ledger write fails.
+A stream that fails before its first content is the exception to the stream rule: its row
+is written by the route, so a failed write there replaces the upstream error with the
+ledger error.
 
 The full policy and its reasons are in ADR 0005 and ADR 0006.
 
@@ -156,7 +164,8 @@ Postgres ledger. `create_app` defaults to the in-memory ledger, which is what th
 tests use. Requests that fail auth or body validation do not reach the route and
 write no row. Non-streamed requests write their row in a `finally` block, so
 failures are recorded too. Streamed requests write theirs at the end of the
-stream, as described above. Cost is empty until pricing exists. Time to first
+stream, as described above. A stream that fails before its first content is written by the
+route, like a non-streamed request. Cost is empty until pricing exists. Time to first
 token is set for streamed replies that send content. `fallback_used` is always
 false, because there is no fallback yet.
 

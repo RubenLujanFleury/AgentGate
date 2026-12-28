@@ -135,6 +135,15 @@ def test_retry_limit_returns_the_last_upstream_status_as_json() -> None:
     assert len(backend.streams) == 1
 
 
+def test_a_failure_without_retry_after_waits_one_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _record_waits(monkeypatch)
+    backend = FakeBackend(streams=[down(503), GOOD])
+
+    _client(backend).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert waits == [1.0]
+
+
 def test_a_429_with_retry_after_waits_that_long_before_the_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -430,6 +439,22 @@ def test_anthropic_stream_refusal_carries_its_retry_after() -> None:
         asyncio.run(open_stream())
 
     assert info.value.retry_after == 4.0
+
+
+def test_openai_compat_stream_refusal_carries_its_retry_after() -> None:
+    transport = httpx.MockTransport(lambda _: httpx.Response(429, headers={"retry-after": "6"}))
+    backend = OpenAICompatBackend(
+        base_url="http://upstream.test/v1", client=httpx.AsyncClient(transport=transport)
+    )
+
+    async def open_stream() -> None:
+        async for _ in backend.stream(REQUEST):
+            pass
+
+    with pytest.raises(BackendError) as info:
+        asyncio.run(open_stream())
+
+    assert info.value.retry_after == 6.0
 
 
 def test_openai_compat_429_carries_its_retry_after() -> None:

@@ -60,6 +60,9 @@ def get_weather(city: str) -> str:
 
 
 def main() -> None:
+    # When output is piped on Windows, Python uses a legacy code page, and a place name such as
+    # Łódź would crash the print of the answer. Replace what the code page cannot show.
+    sys.stdout.reconfigure(errors="replace")
     if len(sys.argv) < 2:
         sys.exit('usage: uv run python examples/langgraph_agent.py "<question>"')
     key = os.environ.get("GATEWAY_API_KEY")

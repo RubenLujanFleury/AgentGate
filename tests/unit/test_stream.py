@@ -433,3 +433,30 @@ def test_anthropic_cut_call_with_partial_arguments_keeps_them_and_gets_no_empty_
         USAGE,
         FinishEvent(finish_reason="length"),
     ]
+
+
+def test_anthropic_block_stop_alone_does_not_complete_a_call_cut_by_length() -> None:
+    # The stop comes, but no later block starts, so nothing says this call is done.
+    backend = _replay(
+        START, _tool_start(0, "toolu_a"), _block_stop(0), _message_delta("max_tokens"), STOP
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_block_stop_then_end_turn_gets_no_empty_object() -> None:
+    backend = _replay(
+        START, _tool_start(0, "toolu_a"), _block_stop(0), _message_delta("end_turn"), STOP
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="stop"),
+    ]

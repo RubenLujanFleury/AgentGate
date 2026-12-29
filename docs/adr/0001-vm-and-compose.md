@@ -1,6 +1,6 @@
 # 0001. One VM running Docker Compose, not a managed platform
 
-Status: Accepted (Week 1)
+Status: Accepted (Week 1). Superseded in part by ADR 0011 for the deployment target: a self-hosted kind cluster replaces the single VM. The Compose setup stays for local testing.
 
 ## Context
 

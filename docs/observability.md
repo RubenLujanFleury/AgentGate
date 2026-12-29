@@ -51,7 +51,7 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 ## Setting up
 
 1. Set `TRACE_HASH_KEY` in `.env` to a long random string. Observability is on by default, and the gateway will not start without this key.
-2. Start the gateway alone, without observability:
+2. Start the gateway alone, without observability. Set `OBSERVABILITY=off` in `.env` first:
 
    ```
    docker compose up -d
@@ -59,7 +59,7 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability:
+3. Start the gateway with observability. Set `SESSION_STORE=redis` and `REDIS_URL` in `.env` to the Redis service (`redis://redis:6379`), then:
 
    ```
    docker compose --profile observability up -d

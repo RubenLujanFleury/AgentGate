@@ -10,7 +10,9 @@ The choices are the instrumentation library, the component between the gateway a
 
 The target is a self-hosted kind (Kubernetes in Docker) cluster that runs more than one gateway replica. Docker Compose is used for local testing first, and both must run the same stack. The trace data may hold sensitive text when content capture is on (ADR 0010), so a hosted service is not the default: the data would leave our infrastructure.
 
-The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replaced because its Badger store is single-node, and the target cluster runs more than one gateway replica, so the trace store must be shared.
+The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replaced because its Badger store is a local store read by one Jaeger process, so a Jaeger trace backend cannot be scaled out as a set of replicas. Tempo keeps its blocks in a shared object store, so its query and ingest components can run as several replicas.
+
+This ADR supersedes ADR 0001 for the deployment target: a self-hosted kind cluster replaces the single VM. ADR 0001 stays in place as history.
 
 ## Decision
 
@@ -47,7 +49,7 @@ The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replace
 
 ## Alternatives considered
 
-- **Jaeger v2 with Badger.** Its span view is good, and it works for one gateway replica. Rejected as the trace store because Badger cannot be shared between replicas, and the target cluster runs more than one. Jaeger is still usable for a single-replica local run if needed.
+- **Jaeger v2 with Badger.** Its span view is good, and it works for one trace backend. Rejected because Badger is a local store read by one Jaeger process, so the trace backend cannot be scaled out. Jaeger is still usable for a single-instance local run if needed.
 - **Zipkin.** Simpler, but less active development and a weaker attribute view than Jaeger.
 - **A hosted observability service.** Rejected as the default: traces may contain prompts and tool output, which would leave our infrastructure. It could be added later as an exporter.
 - **No Collector, the gateway exports straight to each store.** Rejected: it ties the gateway to each store's protocol, and a slow store would block exports.

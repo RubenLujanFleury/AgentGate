@@ -73,6 +73,9 @@ class OpenAICompatBackend:
             raise BackendTimeout("Upstream request timed out") from None
         except httpx.TransportError:
             raise BackendError("Upstream request failed") from None
+        except httpx.DecodingError:
+            # Reading the body failed, so the reply is malformed, not a failed request.
+            raise BackendError("Upstream reply was not JSON") from None
 
         if not 200 <= response.status_code < 300:
             raise BackendError(

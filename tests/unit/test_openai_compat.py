@@ -204,6 +204,35 @@ def test_malformed_reply_raises_backend_error(reply: dict[str, Any]) -> None:
         asyncio.run(backend.complete(Request(model="m", messages=[_user("hi")])))
 
 
+class _Unreadable(httpx.AsyncByteStream):
+    """Sends the given pieces, then fails to decode the body, as httpx does on a bad gzip stream."""
+
+    def __init__(self, *pieces: bytes) -> None:
+        self._pieces = pieces
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for piece in self._pieces:
+            yield piece
+        raise httpx.DecodingError("could not decode the body")
+
+
+def test_undecodable_reply_raises_backend_error_with_no_status() -> None:
+    backend = _backend(lambda request: httpx.Response(200, stream=_Unreadable()))
+
+    with pytest.raises(BackendError) as excinfo:
+        asyncio.run(backend.complete(Request(model="m", messages=[_user("hi")])))
+
+    assert excinfo.value.status_code is None
+
+
+def test_reply_cut_off_mid_body_raises_backend_error() -> None:
+    cut = b'{"id": "chatcmpl-1", "choices": [{"index": 0, "message": {"role": "assi'
+    backend = _backend(lambda request: httpx.Response(200, stream=_Unreadable(cut)))
+
+    with pytest.raises(BackendError):
+        asyncio.run(backend.complete(Request(model="m", messages=[_user("hi")])))
+
+
 # --- stream ---
 
 
@@ -463,6 +492,19 @@ def test_connection_lost_mid_stream_becomes_an_error_event() -> None:
     assert events[0] == TextDelta(text="a")
     assert isinstance(events[1], ErrorEvent)
     assert len(events) == 2
+
+
+def test_undecodable_stream_ends_with_error_event_and_keeps_usage_seen() -> None:
+    body = _sse(_chunk({"content": "a"}), _usage_chunk(9, 4))
+    backend = _backend(lambda request: httpx.Response(200, stream=_Unreadable(body)))
+
+    events = _collect(backend)
+
+    assert events == [
+        TextDelta(text="a"),
+        UsageEvent(usage=Usage(prompt_tokens=9, completion_tokens=4)),
+        ErrorEvent(message="Upstream connection failed mid-stream"),
+    ]
 
 
 def test_closing_the_stream_closes_the_upstream_call() -> None:

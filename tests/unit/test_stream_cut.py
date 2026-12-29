@@ -93,6 +93,28 @@ def test_anthropic_upstream_error_event_reports_usage_seen_so_far() -> None:
     assert events[0] == SEEN_SO_FAR
 
 
+class _Undecodable(httpx.AsyncByteStream):
+    """Sends one event, then fails to decode the body."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield _sse(START, _text("hi"))
+        raise httpx.DecodingError("could not decode the body")
+
+
+def test_anthropic_undecodable_stream_ends_with_error_event_and_keeps_usage_seen() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_Undecodable())
+
+    backend = AnthropicBackend(
+        api_key="k", client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+
+    events = _collect(backend)
+
+    assert [type(event) for event in events] == [UsageEvent, TextDelta, ErrorEvent]
+    assert events[0] == SEEN_SO_FAR
+
+
 def test_anthropic_connection_reset_mid_stream_reports_usage_seen_so_far() -> None:
     backend = AnthropicBackend(
         api_key="k",

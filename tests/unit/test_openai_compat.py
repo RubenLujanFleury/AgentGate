@@ -655,3 +655,74 @@ def test_last_call_with_no_arguments_cut_by_length_gets_no_empty_object() -> Non
         ToolCallStart(index=1, id="call_b", name="get_weather"),
         FinishEvent(finish_reason="length"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("finish", "arguments"),
+    [("tool_calls", {}), ("stop", None), ("length", None), ("content_filter", None)],
+)
+def test_complete_tool_call_with_no_argument_text_is_complete_only_on_tool_calls(
+    finish: str, arguments: dict[str, object] | None
+) -> None:
+    reply = _reply(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_time"}}],
+        },
+        finish=finish,
+    )
+
+    result = asyncio.run(
+        _backend(lambda request: httpx.Response(200, json=reply)).complete(
+            Request(model="m", messages=[_user("time?")])
+        )
+    )
+
+    calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
+    assert calls[0].arguments == arguments
+    assert result.finish_reason == finish
+
+
+def test_cut_off_call_in_history_is_sent_upstream_as_an_empty_object() -> None:
+    sent: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=_reply({"role": "assistant", "content": "ok"}))
+
+    history = [
+        Message(
+            role="assistant",
+            parts=[ToolCallPart(id="call_1", name="get_time", arguments=None)],
+        ),
+        _user("go on"),
+    ]
+    asyncio.run(_backend(handler).complete(Request(model="m", messages=history)))
+
+    assert sent["messages"][0]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+def test_complete_rejects_null_as_argument_text() -> None:
+    # "null" is text that parses to None. It is not an absent argument, so the call is malformed.
+    reply = _reply(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_time", "arguments": "null"},
+                }
+            ],
+        },
+        finish="tool_calls",
+    )
+
+    with pytest.raises(BackendError):
+        asyncio.run(
+            _backend(lambda request: httpx.Response(200, json=reply)).complete(
+                Request(model="m", messages=[_user("time?")])
+            )
+        )

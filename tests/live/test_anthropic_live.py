@@ -100,7 +100,7 @@ def test_real_model_calls_a_tool() -> None:
     assert response.finish_reason == "tool_calls"
     assert calls, "the model did not call the tool"
     assert calls[0].name == "get_weather"
-    assert "ottawa" in str(calls[0].arguments.get("city", "")).lower()
+    assert "ottawa" in str((calls[0].arguments or {}).get("city", "")).lower()
 
 
 def test_tool_call_cut_off_by_max_tokens_streams_no_empty_object() -> None:
@@ -151,3 +151,25 @@ def test_no_argument_tool_call_that_finishes_streams_empty_object() -> None:
     assert name == "get_time"
     assert arguments == "{}"
     assert finish.finish_reason == "tool_calls"
+
+
+def test_complete_cut_off_tool_call_has_no_arguments() -> None:
+    # The same cut as the streaming test above, through complete(). The call started, but no
+    # argument text arrived, so its arguments are None, not {}.
+    backend = AnthropicBackend(api_key=os.environ["ANTHROPIC_API_KEY"])
+    request = Request(
+        model="claude-haiku-5-5",
+        max_tokens=200,
+        tools=[WRITE_NOTE_TOOL],
+        messages=[
+            Message(role="system", parts=[TextPart(text=NO_TEXT_INSTRUCTION)]),
+            _user("Call the write_note tool with a note of about 500 words about the ocean."),
+        ],
+    )
+
+    response = asyncio.run(backend.complete(request))
+
+    calls = [part for part in response.message.parts if isinstance(part, ToolCallPart)]
+    assert response.finish_reason == "length"
+    assert calls, "the cut came before the call started"
+    assert calls[0].arguments is None, f"a cut-off call must not carry {calls[0].arguments!r}"

@@ -163,7 +163,6 @@ class _StreamTranslator:
     def __init__(self) -> None:
         self._tools: dict[int, int] = {}  # content block index -> tool call index
         self._settled: set[int] = set()  # calls whose arguments are final
-        self._stopped: set[int] = set()  # calls whose content block has stopped
         self._prompt_tokens: int | None = None
         self._completion_tokens: int | None = None
         self._stop_reason: str | None = None
@@ -192,20 +191,10 @@ class _StreamTranslator:
             case "message_start":
                 self._read_usage(event["message"])
                 return self.partial_usage()
-            case "content_block_stop":
-                index = self._tools.get(event["index"])
-                if index is not None:
-                    self._stopped.add(index)
-                return []
-            case "content_block_start":
-                # A stopped call is done once a later block starts. A call cut off by the token
-                # limit has no later block, so it never gets {}, even if its block stop arrived.
-                settled = self._settle_empty(sorted(self._stopped))
+            case "content_block_start" if event["content_block"]["type"] == "tool_use":
                 block = event["content_block"]
-                if block["type"] != "tool_use":
-                    return settled
                 index = self._tools[event["index"]] = len(self._tools)
-                return [*settled, ToolCallStart(index=index, id=block["id"], name=block["name"])]
+                return [ToolCallStart(index=index, id=block["id"], name=block["name"])]
             case "content_block_delta":
                 return self._translate_delta(event["index"], event["delta"])
             case "message_delta":
@@ -230,9 +219,9 @@ class _StreamTranslator:
                 return [ToolCallArgumentsDelta(index=index, arguments=delta["partial_json"])]
         return []
 
-    def _settle_empty(self, finished: list[int]) -> list[StreamEvent]:
-        # A finished call with no arguments gets {}. Each call gets it once.
-        empty = [index for index in finished if index not in self._settled]
+    def _settle_empty(self, calls: list[int]) -> list[StreamEvent]:
+        # A call with no argument text gets {}, once. Only a normal tool_calls finish calls this.
+        empty = [index for index in calls if index not in self._settled]
         self._settled.update(empty)
         return [ToolCallArgumentsDelta(index=index, arguments="{}") for index in empty]
 
@@ -244,7 +233,7 @@ class _StreamTranslator:
 
     def _finish(self) -> list[StreamEvent]:
         reason = _FINISH_REASONS.get(self._stop_reason) if self._stop_reason else None
-        # A call cut off by length is not finished, so it gets no {}.
+        # A reply cut off by length or blocked gets no {}, so no call in it looks complete.
         events = self._settle_empty(list(self._tools.values())) if reason == "tool_calls" else []
         return [*events, FinishEvent(finish_reason=reason)]
 
@@ -307,7 +296,12 @@ def _content_of(message: Message) -> str | list[dict[str, object]]:
             blocks.append({"type": "text", "text": part.text})
         elif isinstance(part, ToolCallPart):
             blocks.append(
-                {"type": "tool_use", "id": part.id, "name": part.name, "input": part.arguments}
+                {
+                    "type": "tool_use",
+                    "id": part.id,
+                    "name": part.name,
+                    "input": part.arguments or {},
+                }
             )
         elif isinstance(part, ToolResultPart):
             blocks.append(
@@ -366,6 +360,8 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
     )
+    stop = reply.get("stop_reason")
+    finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
     parts: list[Part] = [TextPart(text=text)]
     for block in content:
         if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -374,10 +370,11 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
                 isinstance(tool_id, str) and isinstance(name, str) and isinstance(arguments, dict)
             ):
                 raise BackendError("Upstream tool call was malformed")
-            parts.append(ToolCallPart(id=tool_id, name=name, arguments=arguments))
-
-    stop = reply.get("stop_reason")
-    finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
+            # Empty input on a call that did not finish normally means its arguments never arrived.
+            incomplete = not arguments and finish_reason != "tool_calls"
+            parts.append(
+                ToolCallPart(id=tool_id, name=name, arguments=None if incomplete else arguments)
+            )
 
     return Response(
         id=reply_id,

@@ -246,7 +246,10 @@ def _to_wire_message(message: Message) -> dict[str, object]:
         {
             "id": p.id,
             "type": "function",
-            "function": {"name": p.name, "arguments": json.dumps(p.arguments)},
+            "function": {
+                "name": p.name,
+                "arguments": json.dumps(p.arguments or {}),
+            },
         }
         for p in message.parts
         if isinstance(p, ToolCallPart)
@@ -295,31 +298,38 @@ def _from_reply(reply: object, model: str) -> Response:
     content = message.get("content") or ""
     if not isinstance(content, str):
         raise BackendError("Upstream reply had non-text content")
+    finish = choice.get("finish_reason")
+    finish_reason = _FINISH_REASONS.get(finish) if isinstance(finish, str) else None
     parts: list[Part] = [TextPart(text=content)]
     for call in message.get("tool_calls") or []:
-        parts.append(_from_tool_call(call))
+        parts.append(_from_tool_call(call, finished=finish_reason == "tool_calls"))
 
-    finish = choice.get("finish_reason")
     reply_id = reply.get("id")
     return Response(
         id=reply_id if isinstance(reply_id, str) else "",
         model=model,
         created=int(time.time()),
         message=Message(role="assistant", parts=parts),
-        finish_reason=_FINISH_REASONS.get(finish) if isinstance(finish, str) else None,
+        finish_reason=finish_reason,
         usage=Usage(prompt_tokens=prompt, completion_tokens=completion),
     )
 
 
-def _from_tool_call(call: object) -> ToolCallPart:
+def _from_tool_call(call: object, finished: bool) -> ToolCallPart:
+    """Map one tool call. With no argument text, it is {} only if the reply finished normally."""
     if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
         raise BackendError("Upstream tool call was malformed")
     function = call["function"]
+    raw = function.get("arguments")
     try:
-        arguments = json.loads(function.get("arguments") or "{}")
+        arguments = json.loads(raw) if raw else ({} if finished else None)
     except (TypeError, ValueError):
         raise BackendError("Upstream tool call was malformed") from None
     call_id, name = call.get("id"), function.get("name")
-    if not (isinstance(call_id, str) and isinstance(name, str) and isinstance(arguments, dict)):
+    if not (
+        isinstance(call_id, str)
+        and isinstance(name, str)
+        and (isinstance(arguments, dict) or (arguments is None and not raw))
+    ):
         raise BackendError("Upstream tool call was malformed")
     return ToolCallPart(id=call_id, name=name, arguments=arguments)

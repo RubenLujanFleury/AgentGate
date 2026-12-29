@@ -19,7 +19,7 @@ from agentgate.core.stream import (
     ToolCallArgumentsDelta,
     ToolCallStart,
 )
-from agentgate.core.types import Message, Request, TextPart, ToolDefinition
+from agentgate.core.types import Message, Request, TextPart, ToolCallPart, ToolDefinition
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("LIVE_OLLAMA") != "1",
@@ -82,3 +82,36 @@ def test_ollama_tool_without_parameters_streams_empty_object() -> None:
 
     assert json.loads(arguments) == {}
     assert arguments == "{}"
+
+
+def test_ollama_complete_never_returns_an_empty_object_for_a_cut_off_call() -> None:
+    # Cut the reply short with a small budget. If a tool call starts, a call cut by length
+    # must not come back as {}. The 1B model often writes a cut call as text, which skips the check.
+    backend = OpenAICompatBackend(
+        base_url=os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    )
+    tool = ToolDefinition(
+        name="write_note",
+        description="Save a note. The text argument holds the whole note.",
+        parameters={
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    )
+    request = Request(
+        model=MODEL,
+        max_tokens=8,
+        tools=[tool],
+        messages=[
+            Message(role="user", parts=[TextPart(text="Write a 300-word note about the sea.")])
+        ],
+    )
+
+    response = asyncio.run(backend.complete(request))
+
+    calls = [part for part in response.message.parts if isinstance(part, ToolCallPart)]
+    if not calls:
+        pytest.skip("the model wrote the call as text, so no structured call was cut off")
+    assert response.finish_reason == "length"
+    assert calls[0].arguments != {}, "a call cut by length must not come back as {}"

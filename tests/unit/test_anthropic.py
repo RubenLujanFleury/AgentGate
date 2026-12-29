@@ -302,3 +302,62 @@ def test_complete_maps_each_documented_stop_reason(stop_reason: str, finish: str
     result = asyncio.run(backend.complete(_request(_user("hi"))))
 
     assert result.finish_reason == finish
+
+
+def test_complete_two_empty_calls_cut_by_length_get_no_arguments() -> None:
+    reply = {
+        "id": "msg_4",
+        "content": [
+            {"type": "tool_use", "id": "toolu_a", "name": "get_time", "input": {}},
+            {"type": "tool_use", "id": "toolu_b", "name": "get_time", "input": {}},
+        ],
+        "stop_reason": "max_tokens",
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }
+
+    result = asyncio.run(_backend(lambda request: httpx.Response(200, json=reply)).complete(
+        _request(_user("time?"))
+    ))
+
+    calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
+    assert [call.arguments for call in calls] == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "arguments"),
+    [("tool_use", {}), ("max_tokens", None), ("end_turn", None)],
+)
+def test_complete_tool_call_with_empty_input_is_complete_only_on_tool_use(
+    stop_reason: str, arguments: dict[str, object] | None
+) -> None:
+    reply = {
+        "id": "msg_3",
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "get_time", "input": {}}],
+        "stop_reason": stop_reason,
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }
+
+    backend = _backend(lambda request: httpx.Response(200, json=reply))
+    result = asyncio.run(backend.complete(_request(_user("time?"))))
+
+    calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
+    assert calls[0].arguments == arguments
+
+
+def test_cut_off_call_in_history_is_sent_upstream_with_empty_input() -> None:
+    sent: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=_reply())
+
+    history = [
+        Message(
+            role="assistant",
+            parts=[ToolCallPart(id="toolu_1", name="get_time", arguments=None)],
+        ),
+        _user("go on"),
+    ]
+    asyncio.run(_backend(handler).complete(_request(*history)))
+
+    assert sent["messages"][0]["content"][0]["input"] == {}

@@ -20,7 +20,8 @@ class ToolCallPart(BaseModel):
     type: Literal["tool_call"] = "tool_call"
     id: str
     name: str
-    arguments: dict[str, object]
+    # None means the arguments never arrived, because the reply was cut off or blocked.
+    arguments: dict[str, object] | None
 
 
 class ToolResultPart(BaseModel):

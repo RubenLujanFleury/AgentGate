@@ -6,7 +6,7 @@ The HTTP layer is httpx.MockTransport, so no network calls.
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -321,6 +321,7 @@ def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
     ]
 
 
+@pytest.mark.parametrize("finish", ["tool_calls", "stop", "length"])
 @pytest.mark.parametrize(
     "function",
     [
@@ -330,17 +331,56 @@ def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
     ids=["empty_string", "omitted"],
 )
 def test_streamed_tool_call_with_no_parameters_gets_an_empty_object(
-    function: dict[str, Any],
+    function: dict[str, Any], finish: Literal["stop", "length", "tool_calls"]
 ) -> None:
     start = {"index": 0, "id": "call_1", "type": "function", "function": function}
-    body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish="tool_calls")) + DONE
+    body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish=finish)) + DONE
 
     events = _collect(_backend(_stream_reply(body)))
 
     assert events == [
         ToolCallStart(index=0, id="call_1", name="get_time"),
         ToolCallArgumentsDelta(index=0, arguments="{}"),
-        FinishEvent(finish_reason="tool_calls"),
+        FinishEvent(finish_reason=finish),
+    ]
+
+
+def test_streamed_tool_call_with_arguments_in_pieces_and_empty_last_piece_is_unchanged() -> None:
+    start = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather"}}
+    body = _sse(
+        _chunk({"tool_calls": [start]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"city":'}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ' "Ottawa"}'}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ""}}]}),
+        _chunk({}, finish="stop"),
+    )
+
+    events = _collect(_backend(_stream_reply(body + DONE)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_1", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments='{"city":'),
+        ToolCallArgumentsDelta(index=0, arguments=' "Ottawa"}'),
+        FinishEvent(finish_reason="stop"),
+    ]
+
+
+def test_one_call_with_arguments_and_one_without_each_get_their_own_result() -> None:
+    body = _sse(
+        _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "a"}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"x": 1}'}}]}),
+        _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "b"}}]}),
+        _chunk({}, finish="stop"),
+    ) + DONE
+
+    events = _collect(_backend(_stream_reply(body)))
+
+    assert events == [
+        ToolCallStart(index=0, id="call_a", name="a"),
+        ToolCallArgumentsDelta(index=0, arguments='{"x": 1}'),
+        ToolCallStart(index=1, id="call_b", name="b"),
+        ToolCallArgumentsDelta(index=1, arguments="{}"),
+        FinishEvent(finish_reason="stop"),
     ]
 
 

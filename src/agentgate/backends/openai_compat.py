@@ -191,14 +191,12 @@ class _ChunkTranslator:
                 self._with_arguments.add(index)
                 events.append(ToolCallArgumentsDelta(index=index, arguments=function["arguments"]))
         if choice.get("finish_reason") is not None:
-            reason = _FINISH_REASONS.get(choice["finish_reason"])
-            if reason == "tool_calls":
-                # A tool that takes no input streams no JSON at all. Same as complete().
-                events += [
-                    ToolCallArgumentsDelta(index=index, arguments="{}")
-                    for index in sorted(self._started - self._with_arguments)
-                ]
-            events.append(FinishEvent(finish_reason=reason))
+            # A tool that takes no input streams no JSON at all. Same as complete(), for any reason.
+            events += [
+                ToolCallArgumentsDelta(index=index, arguments="{}")
+                for index in sorted(self._started - self._with_arguments)
+            ]
+            events.append(FinishEvent(finish_reason=_FINISH_REASONS.get(choice["finish_reason"])))
         return events
 
 

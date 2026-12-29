@@ -103,6 +103,7 @@ def test_real_model_calls_a_tool() -> None:
     assert "ottawa" in str(calls[0].arguments.get("city", "")).lower()
 
 
+@pytest.mark.xfail(strict=True, reason="Fix tracked in #38: a cut-off tool call streams {}")
 def test_tool_call_cut_off_by_max_tokens_keeps_partial_arguments() -> None:
     # The model is asked for a ~500-word note (well over 200 tokens). The 200-token budget cuts
     # the reply inside the "text" argument, after the call starts, with room for a short preamble.

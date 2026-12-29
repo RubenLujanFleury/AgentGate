@@ -6,6 +6,7 @@ ANTHROPIC_API_KEY must be set in the environment (load .env first).
 """
 
 import asyncio
+import json
 import os
 
 import pytest
@@ -28,6 +29,15 @@ NO_ARGUMENT_TOOL = ToolDefinition(
     name="get_time",
     description="Get the current time. Takes no arguments.",
     parameters={"type": "object", "properties": {}},
+)
+WRITE_NOTE_TOOL = ToolDefinition(
+    name="write_note",
+    description="Save a note. The text argument holds the whole note.",
+    parameters={
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+    },
 )
 NO_TEXT_INSTRUCTION = "Answer only by calling the tool. Write no text before or after the call."
 
@@ -93,28 +103,41 @@ def test_real_model_calls_a_tool() -> None:
     assert "ottawa" in str(calls[0].arguments.get("city", "")).lower()
 
 
-def test_no_argument_tool_call_cut_off_by_max_tokens_streams_empty_object() -> None:
-    # A small max_tokens cuts the reply inside the tool call, before any input streams.
+def test_tool_call_cut_off_by_max_tokens_keeps_partial_arguments() -> None:
+    # The model is asked for a ~500-word note (well over 200 tokens). The 200-token budget cuts
+    # the reply inside the "text" argument, after the call starts, with room for a short preamble.
     request = Request(
         model="claude-haiku-5-5",
-        max_tokens=12,
-        tools=[NO_ARGUMENT_TOOL],
+        max_tokens=200,
+        tools=[WRITE_NOTE_TOOL],
         messages=[
             Message(role="system", parts=[TextPart(text=NO_TEXT_INSTRUCTION)]),
-            _user("Call the get_time tool now."),
+            _user("Call the write_note tool with a note of about 500 words about the ocean."),
         ],
     )
 
-    name, arguments, finish = _no_argument_call(_stream(request))
+    events = _stream(request)
+    name, arguments, finish = _no_argument_call(events)
 
-    assert name == "get_time"
-    assert arguments == "{}"
-    if finish.finish_reason == "length":
-        print("\nPATH: max_tokens (the tool call was cut off, finish length)")
+    assert name == "write_note"
+    assert finish.finish_reason == "length", (
+        "the model finished the tool call before the max_tokens cut, so the partial path did not "
+        f"run (finish {finish.finish_reason}). Events: {events}"
+    )
+    assert arguments.startswith("{"), (
+        f"the cut came before the arguments streamed as JSON. Events: {events}"
+    )
+    assert '"text"' in arguments, (
+        f"the partial arguments lack the text key: {arguments!r}. Events: {events}"
+    )
+    assert arguments != "{}", "partial arguments cut off by length must not become {}"
+    try:
+        json.loads(arguments)
+    except ValueError:
+        pass
     else:
-        # The model finished the call within one token, so the max_tokens path did not run.
-        print(f"\nPATH: tool_use (finished before the cut, finish {finish.finish_reason})")
-        assert finish.finish_reason == "tool_calls"
+        raise AssertionError(f"the gateway completed the cut-off arguments: {arguments!r}")
+    print(f"\nPARTIAL ARGUMENTS ({len(arguments)} chars): {arguments!r}")
 
 
 def test_no_argument_tool_call_that_finishes_streams_empty_object() -> None:

@@ -5,7 +5,7 @@ The HTTP layer is replaced with httpx.MockTransport. No network calls happen.
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -166,6 +166,35 @@ def test_malformed_reply_becomes_backend_error() -> None:
         return httpx.Response(200, json={"unexpected": True})
 
     backend = _backend(handler)
+
+    with pytest.raises(BackendError):
+        asyncio.run(backend.complete(_request(_user("hi"))))
+
+
+class _Unreadable(httpx.AsyncByteStream):
+    """Sends the given pieces, then fails to decode the body, as httpx does on a bad gzip stream."""
+
+    def __init__(self, *pieces: bytes) -> None:
+        self._pieces = pieces
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for piece in self._pieces:
+            yield piece
+        raise httpx.DecodingError("could not decode the body")
+
+
+def test_undecodable_reply_becomes_backend_error_with_no_status() -> None:
+    backend = _backend(lambda request: httpx.Response(200, stream=_Unreadable()))
+
+    with pytest.raises(BackendError) as excinfo:
+        asyncio.run(backend.complete(_request(_user("hi"))))
+
+    assert excinfo.value.status_code is None
+
+
+def test_reply_cut_off_mid_body_becomes_backend_error() -> None:
+    cut = b'{"id": "msg_1", "content": [{"type": "text", "te'
+    backend = _backend(lambda request: httpx.Response(200, stream=_Unreadable(cut)))
 
     with pytest.raises(BackendError):
         asyncio.run(backend.complete(_request(_user("hi"))))

@@ -3,9 +3,10 @@
 An LLM gateway: one HTTP API in front of several model backends, with routing,
 resilience, rate limits, and an eval harness that gates changes in CI.
 
-Status: Week 2 in progress. Health endpoints, the OpenAI-format chat and models
-routes, and gateway API key auth are in place. Routing, more backends, and the
-rest arrive week by week; see `CHANGELOG.md`.
+Status: health endpoints, the OpenAI-format chat and models routes (with streaming
+and tool calls), gateway API key auth, and two backends (Anthropic and
+OpenAI-compatible, selected by `BACKEND`) are in place. Routing, retries and
+fallback, the Anthropic-format endpoint, per-key auth, and pricing are not built yet.
 
 ## Layout
 

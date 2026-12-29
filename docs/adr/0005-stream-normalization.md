@@ -12,7 +12,7 @@ There are two ways to get from one to the other: pass the upstream bytes through
 
 Every backend's `stream()` yields core `StreamEvent`s: `TextDelta`, `ToolCallStart`, `ToolCallArgumentsDelta`, `UsageEvent`, `FinishEvent`, `ErrorEvent`. `end_with_terminal` makes sure exactly one `FinishEvent` or `ErrorEvent` comes last. The OpenAI SSE writer (`api/openai/streaming.py`) turns those events into chunks. No provider bytes reach the client.
 
-Tool call indexes are numbered by the gateway, from 0 in the order the calls start, not by the provider's content block index.
+Each adapter sets the tool call index. The Anthropic adapter numbers them itself, from 0 in the order the calls start, not by the provider's content block index. The openai_compat adapter passes the upstream's own `index` through unchanged, since the upstream already numbers from 0.
 
 ## Consequences
 

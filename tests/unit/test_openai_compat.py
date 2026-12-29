@@ -682,3 +682,22 @@ def test_complete_tool_call_with_no_argument_text_is_complete_only_on_tool_calls
     calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
     assert calls[0].arguments == arguments
     assert result.finish_reason == finish
+
+
+def test_cut_off_call_in_history_is_sent_upstream_as_an_empty_object() -> None:
+    sent: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=_reply({"role": "assistant", "content": "ok"}))
+
+    history = [
+        Message(
+            role="assistant",
+            parts=[ToolCallPart(id="call_1", name="get_time", arguments=None)],
+        ),
+        _user("go on"),
+    ]
+    asyncio.run(_backend(handler).complete(Request(model="m", messages=history)))
+
+    assert sent["messages"][0]["tool_calls"][0]["function"]["arguments"] == "{}"

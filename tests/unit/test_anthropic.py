@@ -323,3 +323,22 @@ def test_complete_tool_call_with_empty_input_is_complete_only_on_tool_use(
 
     calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
     assert calls[0].arguments == arguments
+
+
+def test_cut_off_call_in_history_is_sent_upstream_with_empty_input() -> None:
+    sent: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=_reply())
+
+    history = [
+        Message(
+            role="assistant",
+            parts=[ToolCallPart(id="toolu_1", name="get_time", arguments=None)],
+        ),
+        _user("go on"),
+    ]
+    asyncio.run(_backend(handler).complete(_request(*history)))
+
+    assert sent["messages"][0]["content"][0]["input"] == {}

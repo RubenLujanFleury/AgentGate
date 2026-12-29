@@ -8,7 +8,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -210,14 +210,23 @@ def test_anthropic_tool_call_without_arguments_gets_an_empty_object() -> None:
     ]
 
 
-def test_anthropic_truncated_tool_call_does_not_get_made_up_arguments() -> None:
-    backend = _replay(START, _tool_start(0, "toolu_a"), _message_delta("max_tokens"), STOP)
+@pytest.mark.parametrize(
+    ("stop_reason", "finish"),
+    [("tool_use", "tool_calls"), ("end_turn", "stop"), ("max_tokens", "length")],
+)
+def test_anthropic_tool_call_without_arguments_gets_an_empty_object_whatever_the_finish(
+    stop_reason: str, finish: Literal["stop", "length", "tool_calls"]
+) -> None:
+    backend = _replay(
+        START, _tool_start(0, "toolu_a"), _tool_json(0, ""), _message_delta(stop_reason), STOP
+    )
 
     assert _collect(backend) == [
         SEEN,
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
         USAGE,
-        FinishEvent(finish_reason="length"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        FinishEvent(finish_reason=finish),
     ]
 
 

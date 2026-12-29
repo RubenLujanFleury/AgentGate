@@ -71,7 +71,7 @@ With `SESSION_STORE=redis`, Redis keeps pending tool calls across a restart of t
 ## Versions
 
 - Grafana Tempo, pinned in `compose.yaml`. Traces are stored in an S3-compatible object store, which every gateway replica can share (see ADR 0011).
-- The object store is an open decision. MinIO was requested, but its community image is no longer published.
+- RustFS is the object store. It is a young, Apache-2.0 S3-compatible server, chosen for testing. MinIO's community image is no longer published, so it was not used.
 
 ## Related decisions
 

@@ -23,7 +23,7 @@ The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replace
 **Traces: Grafana Tempo with S3-compatible object storage.** Tempo writes trace blocks to an object store, so every gateway replica can share one trace store.
 - Reason: Tempo is open source, runs in Docker Compose for local testing and in Kubernetes for the kind cluster, and Grafana reads it. The same backend is used in both places, so there is no second swap later.
 - Retention: `TRACE_RETENTION` (default `168h`) is written into Tempo's configuration. The exact key depends on the Tempo version. Newer Tempo releases replace the compactor with a backend scheduler and worker, so the key is confirmed against the pinned version before it is built.
-- Object store: an S3-compatible server. MinIO was requested. Its community edition stopped publishing Docker images and binaries in late 2025 and is in maintenance mode, so the store is an open decision (see Consequences).
+- Object store: RustFS, an Apache-2.0 S3-compatible server. MinIO was requested, but its community edition stopped publishing Docker images and binaries in late 2025. RustFS is a test choice for this project: it is young (1.0 is recent), so it can be replaced by another S3-compatible store without changing the gateway.
 
 **Metrics: Prometheus, with `METRICS_RETENTION` (default `168h`) as its retention flag.**
 - Reason: Prometheus is the common store for these metrics and works with Grafana without extra setup.
@@ -41,7 +41,7 @@ The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replace
 
 - The Compose file gains four services under the `observability` profile. They use more memory on the VM than the gateway itself, so the VM size is checked before the profile is enabled by default.
 - The Tempo, Collector, Prometheus, Grafana, and object-store image versions are pinned in `compose.yaml`. An upgrade is a separate PR.
-- The object store is not chosen yet. MinIO's community edition is no longer published as an image, so its licence, maintenance status, and an image source are checked before pinning. Tempo works with any S3-compatible server, so this choice does not affect the gateway.
+- RustFS is young. Its 1.0 release is recent, and the project's speed and compatibility claims are not independently checked. Tempo must be tested against it (writes, reads, and retention deletes) before the version is pinned. The project is not production, so changing the store later is acceptable.
 - `OBSERVABILITY=off` is a supported mode. Tests must cover it, and the docs say what it changes.
 - Trace and metric retention are set by the stores, not by the gateway. ADR 0010 covers the values.
 

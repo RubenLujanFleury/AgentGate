@@ -638,3 +638,20 @@ def test_streamed_tool_call_ended_by_content_filter_gets_no_empty_object() -> No
         ToolCallStart(index=0, id="call_1", name="get_time"),
         FinishEvent(finish_reason="content_filter"),
     ]
+
+
+
+def test_last_call_with_no_arguments_cut_by_length_gets_no_empty_object() -> None:
+    body = _sse(
+        _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "get_time"}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "get_weather"}}]}),
+        _chunk({}, finish="length"),
+    ) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [
+        ToolCallStart(index=0, id="call_a", name="get_time"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        ToolCallStart(index=1, id="call_b", name="get_weather"),
+        FinishEvent(finish_reason="length"),
+    ]

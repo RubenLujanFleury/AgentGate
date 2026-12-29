@@ -409,3 +409,57 @@ def test_anthropic_refused_tool_call_gets_no_empty_object() -> None:
         USAGE,
         FinishEvent(finish_reason="content_filter"),
     ]
+
+
+
+def _block_stop(index: int) -> dict[str, Any]:
+    return {"type": "content_block_stop", "index": index}
+
+
+def test_anthropic_empty_call_completed_before_a_later_cut_gets_an_empty_object() -> None:
+    backend = _replay(
+        START,
+        _tool_start(0, "toolu_a"),
+        _block_stop(0),
+        _tool_start(1, "toolu_b"),
+        _message_delta("max_tokens"),
+        STOP,
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        ToolCallStart(index=1, id="toolu_b", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_call_cut_before_its_block_stops_is_not_completed() -> None:
+    backend = _replay(START, _tool_start(0, "toolu_a"), _message_delta("max_tokens"), STOP)
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_cut_call_with_partial_arguments_keeps_them_and_gets_no_empty_object() -> None:
+    backend = _replay(
+        START,
+        _tool_start(0, "toolu_a"),
+        _tool_json(0, '{"text": "The oc'),
+        _message_delta("max_tokens"),
+        STOP,
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments='{"text": "The oc'),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]

@@ -162,7 +162,7 @@ class _StreamTranslator:
 
     def __init__(self) -> None:
         self._tools: dict[int, int] = {}  # content block index -> tool call index
-        self._tools_with_arguments: set[int] = set()
+        self._settled: set[int] = set()  # calls whose arguments are final
         self._prompt_tokens: int | None = None
         self._completion_tokens: int | None = None
         self._stop_reason: str | None = None
@@ -201,6 +201,8 @@ class _StreamTranslator:
                 self._read_usage(event)
                 self._stop_reason = event["delta"].get("stop_reason")
                 return self.partial_usage()
+            case "content_block_stop":
+                return self._block_stopped(event["index"])
             case "message_stop":
                 return self._finish()
             case "error":
@@ -215,9 +217,18 @@ class _StreamTranslator:
         if delta["type"] == "input_json_delta" and delta["partial_json"] != "":
             index = self._tools.get(block_index)
             if index is not None:
-                self._tools_with_arguments.add(index)
+                self._settled.add(index)
                 return [ToolCallArgumentsDelta(index=index, arguments=delta["partial_json"])]
         return []
+
+    def _block_stopped(self, block_index: int) -> list[StreamEvent]:
+        # A tool block that stops normally is complete, so a call with no arguments gets {} now.
+        # A call cut off by the token limit never gets its stop, so it is not completed.
+        index = self._tools.get(block_index)
+        if index is None or index in self._settled:
+            return []
+        self._settled.add(index)
+        return [ToolCallArgumentsDelta(index=index, arguments="{}")]
 
     def _read_usage(self, holder: Any) -> None:
         # Counts are cumulative, so the latest one wins.
@@ -233,7 +244,7 @@ class _StreamTranslator:
             events += [
                 ToolCallArgumentsDelta(index=index, arguments="{}")
                 for index in self._tools.values()
-                if index not in self._tools_with_arguments
+                if index not in self._settled
             ]
         return [*events, FinishEvent(finish_reason=reason)]
 

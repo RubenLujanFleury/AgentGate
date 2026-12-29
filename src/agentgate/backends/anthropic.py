@@ -211,7 +211,7 @@ class _StreamTranslator:
             case "error":
                 logger.warning("upstream stream error %s", _error_detail(event))
                 return [ErrorEvent(message="Upstream reported an error mid-stream")]
-        # Pings, block stops, thinking, and event types added later carry nothing we use.
+        # Pings, thinking, and event types added later carry nothing we use.
         return []
 
     def _translate_delta(self, block_index: int, delta: Any) -> list[StreamEvent]:

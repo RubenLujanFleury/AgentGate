@@ -56,6 +56,6 @@ This ADR supersedes ADR 0001 for the deployment target: a self-hosted kind clust
 
 ## When to revisit
 
-- The trace store's single-node limit is reached, or a store is needed for another reason.
+- The Tempo deployment cannot meet a requirement, such as a store the kind cluster cannot run, so the trace store must change.
 - The kind cluster cannot hold the observability services alongside the gateway.
 - The chosen object store changes, or the pinned Tempo version changes its retention key (the docs and this ADR change together).

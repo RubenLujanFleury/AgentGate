@@ -21,7 +21,7 @@ Tool names are always recorded. Arguments and outputs are recorded only if conte
 
 The gateway cannot see the client's conversation ID, and the client is not changed. Instead, each reply is fingerprinted from the full message list plus the assistant's reply, using a keyed hash (`TRACE_HASH_KEY`). The next request from the same conversation carries that same history, so it finds the same fingerprint and reuses the conversation ID. A request that matches nothing starts a new conversation.
 
-Only the fingerprint is stored, never the message text. Two conversations with identical histories at the same moment share an ID. That is accepted, because identical histories are the same state.
+Only the fingerprint is stored, never the message text. Two conversations with identical histories share an ID for up to `CONVERSATION_IDLE_TTL` (default 24 hours). That is accepted, because identical histories are the same state.
 
 ## Settings
 
@@ -59,7 +59,7 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability. Set `SESSION_STORE=redis` and `REDIS_URL` in `.env` to the Redis service (`redis://redis:6379`), then:
+3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`), then:
 
    ```
    docker compose --profile observability up -d

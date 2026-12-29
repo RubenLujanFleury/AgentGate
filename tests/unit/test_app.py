@@ -21,6 +21,7 @@ class _UnusedBackend:
     """Health and version never call the backend."""
 
     name = "fake"
+    supports_tools = True
 
     async def complete(self, request: Request) -> Response:
         raise RuntimeError("the health and version tests should not reach the backend")

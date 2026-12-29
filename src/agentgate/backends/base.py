@@ -40,6 +40,9 @@ class Backend(Protocol):
     """
 
     name: str
+    # False when the adapter cannot take tool definitions. A fallback that is False is skipped
+    # for a request that has tools (resilience/retry.py).
+    supports_tools: bool
 
     async def complete(self, request: Request) -> Response:
         raise NotImplementedError

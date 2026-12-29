@@ -11,7 +11,7 @@ from typing import Any, Literal
 import httpx
 
 from agentgate.backends.sse import sse_data
-from agentgate.core.errors import BackendError
+from agentgate.core.errors import BackendError, BackendTimeout, retry_after_seconds
 from agentgate.core.stream import (
     ErrorEvent,
     FinishEvent,
@@ -44,6 +44,7 @@ class OpenAICompatBackend:
     """Calls any endpoint that speaks POST {base_url}/chat/completions."""
 
     name = "openai_compat"
+    supports_tools = True
 
     def __init__(
         self,
@@ -68,18 +69,27 @@ class OpenAICompatBackend:
                 headers=self._headers(),
                 timeout=self._timeout_seconds,
             )
+        except httpx.TimeoutException:
+            raise BackendTimeout("Upstream request timed out") from None
         except httpx.TransportError:
-            raise BackendError("Upstream request failed or timed out") from None
+            raise BackendError("Upstream request failed") from None
 
         if not 200 <= response.status_code < 300:
             raise BackendError(
-                "Upstream returned an error status", status_code=response.status_code
+                "Upstream returned an error status",
+                status_code=response.status_code,
+                retry_after=retry_after_seconds(response.headers.get("retry-after")),
             )
         try:
             reply = response.json()
         except ValueError:
             raise BackendError("Upstream reply was not JSON") from None
-        return _from_reply(reply, request.model)
+        try:
+            return _from_reply(reply, request.model)
+        except BackendError as exc:
+            # The upstream billed this reply even though it cannot be used.
+            exc.usage = _reported_usage(reply)
+            raise
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
         """Send one streaming request. The call starts when the first event is awaited.
@@ -104,7 +114,9 @@ class OpenAICompatBackend:
             ) as response:
                 if not 200 <= response.status_code < 300:
                     raise BackendError(
-                        "Upstream returned an error status", status_code=response.status_code
+                        "Upstream returned an error status",
+                        status_code=response.status_code,
+                        retry_after=retry_after_seconds(response.headers.get("retry-after")),
                     )
                 opened = True
                 async for data in sse_data(response.aiter_bytes()):
@@ -112,9 +124,13 @@ class OpenAICompatBackend:
                         return
                     for event in translator.feed(data):
                         yield event
+        except httpx.TimeoutException:
+            if not opened:
+                raise BackendTimeout("Upstream request timed out") from None
+            yield ErrorEvent(message="Upstream timed out mid-stream", timeout=True)
         except httpx.RequestError:
             if not opened:
-                raise BackendError("Upstream request failed or timed out") from None
+                raise BackendError("Upstream request failed") from None
             yield ErrorEvent(message="Upstream connection failed mid-stream")
 
     def _headers(self) -> dict[str, str]:
@@ -234,6 +250,19 @@ def _to_wire_message(message: Message) -> dict[str, object]:
     if calls:
         wire["tool_calls"] = calls
     return wire
+
+
+def _reported_usage(reply: object) -> Usage | None:
+    """The usage a reply reports, when both counts are whole and not negative. Else None."""
+    usage = reply.get("usage") if isinstance(reply, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if not (isinstance(prompt, int) and isinstance(completion, int)):
+        return None
+    if prompt < 0 or completion < 0:
+        return None
+    return Usage(prompt_tokens=prompt, completion_tokens=completion)
 
 
 def _from_reply(reply: object, model: str) -> Response:

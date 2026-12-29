@@ -22,11 +22,13 @@ def create_app(
     backend: Backend,
     served_models: tuple[str, ...] = (),
     ledger: Ledger | None = None,
+    fallback: Backend | None = None,
 ) -> FastAPI:
     """Build the FastAPI app from the given settings and backend.
 
     Contract:
     - Takes settings and a backend as arguments. Does not read the environment or globals.
+    - `fallback`, when given, is tried after the primary's retries run out (resilience/retry.py).
     - Writes one ledger row per chat request. Defaults to an in-memory ledger.
     - GET /health returns 200 while the process is up, with body {"status": "ok"}.
     - GET /version returns 200 with body {"message": settings.commit_hash}.
@@ -47,14 +49,13 @@ def create_app(
     def version() -> dict[str, str]:
         return {"message": settings.commit_hash}
 
+    backends = (backend,) if fallback is None else (backend, fallback)
     app.include_router(
         openai_router(
-            backend.complete,
-            backend.stream,
+            backends,
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
-            backend.name,
         )
     )
     install_openai_error_handlers(app)

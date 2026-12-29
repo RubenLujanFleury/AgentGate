@@ -1,6 +1,6 @@
 -- Migration 0001: the request ledger, one row per chat request (FR-37).
 -- ponytail: IF NOT EXISTS runs on every start and no version table tracks state.
--- Add a schema_migrations table when migration 0002 arrives.
+-- Add a schema_migrations table when a migration cannot be rerun safely.
 
 CREATE TABLE IF NOT EXISTS ledger (
     id                      bigserial PRIMARY KEY,

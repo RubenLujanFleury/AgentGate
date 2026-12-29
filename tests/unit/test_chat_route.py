@@ -40,6 +40,7 @@ def _reply() -> Response:
 
 class _RecordingBackend:
     name = "fake"
+    supports_tools = True
 
     def __init__(self, error: BackendError | None = None) -> None:
         self.requests: list[Request] = []
@@ -52,6 +53,7 @@ class _RecordingBackend:
         return _reply()
 
     def stream(self, request: Request) -> AsyncGenerator[StreamEvent, None]:
+        self.requests.append(request)
         raise NotImplementedError
 
 
@@ -145,3 +147,17 @@ def test_request_id_is_on_success_and_error_and_differs_per_request() -> None:
     assert ok.headers["x-request-id"]
     assert bad.headers["x-request-id"]
     assert ok.headers["x-request-id"] != bad.headers["x-request-id"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_model_the_gateway_does_not_serve_is_a_404_with_no_upstream_call(stream: bool) -> None:
+    backend = _RecordingBackend()
+
+    response = _client(backend).post(
+        "/v1/chat/completions", json={**BODY, "model": "gpt-unknown", "stream": stream}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert "gpt-unknown" in response.json()["error"]["message"]
+    assert backend.requests == []

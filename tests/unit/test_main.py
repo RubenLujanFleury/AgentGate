@@ -8,7 +8,9 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import agentgate.__main__ as entry
 from agentgate.__main__ import main
+from agentgate.api.app import create_app as real_create_app
 
 BASE = {
     "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
@@ -22,12 +24,17 @@ OPENAI_COMPAT = BASE | {
     "OPENAI_COMPAT_API_KEY": "sk-compat-test",
     "SERVED_MODELS": "llama3.2",
 }
+FALLBACK = ANTHROPIC | {
+    "FALLBACK_BACKEND": "openai_compat",
+    "OPENAI_COMPAT_BASE_URL": "http://ollama:11434/v1",
+}
 BACKEND_VARS = (
     "BACKEND",
     "SERVED_MODELS",
     "ANTHROPIC_API_KEY",
     "OPENAI_COMPAT_BASE_URL",
     "OPENAI_COMPAT_API_KEY",
+    "FALLBACK_BACKEND",
 )
 
 
@@ -69,6 +76,38 @@ def test_main_starts_openai_compat_without_an_anthropic_key(
     reply = TestClient(app).get("/v1/models", headers={"Authorization": "Bearer gw-test"})
 
     assert [model["id"] for model in reply.json()["data"]] == ["llama3.2"]
+
+
+def test_main_builds_the_fallback_when_fallback_backend_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[dict[str, Any]] = []
+
+    def spy(settings: Any, backend: Any, **kwargs: Any) -> FastAPI:
+        received.append(kwargs)
+        return real_create_app(settings, backend, **kwargs)
+
+    monkeypatch.setattr(entry, "create_app", spy)
+
+    run_main(monkeypatch, FALLBACK)
+
+    assert received[0]["fallback"].name == "openai_compat"
+
+
+def test_main_builds_no_fallback_without_fallback_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[dict[str, Any]] = []
+
+    def spy(settings: Any, backend: Any, **kwargs: Any) -> FastAPI:
+        received.append(kwargs)
+        return real_create_app(settings, backend, **kwargs)
+
+    monkeypatch.setattr(entry, "create_app", spy)
+
+    run_main(monkeypatch, ANTHROPIC)
+
+    assert received[0]["fallback"] is None
 
 
 @pytest.mark.parametrize("env", [ANTHROPIC, OPENAI_COMPAT])

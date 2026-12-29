@@ -56,6 +56,7 @@ class _RefusingBackend:
     """Fails before the stream opens, like an adapter whose upstream answers with an error."""
 
     name = "fake"
+    supports_tools = True
 
     def __init__(self, error: BackendError) -> None:
         self._error = error
@@ -288,7 +289,8 @@ def test_invalid_streaming_request_is_a_json_400(field: str, value: object) -> N
         (_RefusingBackend(BackendError("slow down", status_code=429)), 429),
         (_RefusingBackend(BackendError("connection reset")), 502),
         (OpenAICompatBackend(base_url="http://unused"), 502),
-        (FakeBackend(streams=[[ErrorEvent(message="broke at once")]]), 502),
+        # One failure per attempt, so the retries run out and the last one is the answer.
+        (FakeBackend(streams=[[ErrorEvent(message="broke at once")]] * 3), 502),
     ],
 )
 def test_failure_before_the_first_chunk_is_a_json_error(backend: Backend, status: int) -> None:
@@ -313,6 +315,26 @@ def test_failure_after_the_first_chunk_sends_an_error_and_no_done() -> None:
     *chunks, last = [json.loads(data) for data in _data(response)]
     assert _deltas(chunks) == [{"role": "assistant", "content": ""}, {"content": "hel"}]
     assert last == {"error": {"message": "upstream broke", "type": "api_error", "code": None}}
+    assert [row.status for row in ledger.rows] == [502]
+
+
+def test_a_timeout_after_the_first_chunk_sends_backend_timeout_and_no_done() -> None:
+    ledger = InMemoryLedger()
+    timed_out = ErrorEvent(message="Upstream timed out mid-stream", timeout=True)
+    backend = FakeBackend(streams=[[TextDelta(text="hel"), timed_out]])
+
+    response = _client(backend, ledger).post("/v1/chat/completions", json=BODY)
+
+    *chunks, last = [json.loads(data) for data in _data(response)]
+    assert _deltas(chunks) == [{"role": "assistant", "content": ""}, {"content": "hel"}]
+    assert last == {
+        "error": {
+            "message": "The backend timed out.",
+            "type": "api_error",
+            "code": "backend_timeout",
+        }
+    }
+    assert "[DONE]" not in response.text
     assert [row.status for row in ledger.rows] == [502]
 
 

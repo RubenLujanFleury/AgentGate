@@ -59,7 +59,7 @@ def test_record_writes_one_row_with_every_field_and_survives_a_second_start() ->
     with psycopg.connect(URL) as conn:
         found = conn.execute(
             "SELECT request_id, requested_model, served_model, backend, status, "
-            "input_tokens, output_tokens, total_latency_ms, fallback_used, partial "
+            "input_tokens, output_tokens, total_latency_ms, fallback_used, partial, outcome "
             "FROM ledger WHERE request_id = %s",
             ("req-write-test",),
         ).fetchall()
@@ -76,5 +76,6 @@ def test_record_writes_one_row_with_every_field_and_survives_a_second_start() ->
             12.5,
             False,
             False,
+            None,
         )
     ]

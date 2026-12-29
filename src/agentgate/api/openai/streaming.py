@@ -10,12 +10,13 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import suppress
 
 import anyio
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Send
 
-from agentgate.api.openai.errors import error_body
+from agentgate.api.openai.errors import BACKEND_TIMEOUT_MESSAGE, error_body
 from agentgate.api.openai.translate import to_wire_usage
 from agentgate.core.stream import (
     ErrorEvent,
@@ -70,10 +71,14 @@ class CancellingStreamingResponse(StreamingResponse):
             await super().stream_response(bounded_send)
         except _SendStalled:
             logger.warning(
-                "slow client: a send stayed blocked for %.1f s, cancelling upstream %s",
+                "agent timed out: slow client, a send stayed blocked for %.1f s, "
+                "cancelling upstream %s",
                 SEND_STALL_SECONDS,
                 self._completion_id,
             )
+            # Thrown into the writer, not only closed, so the row records this cut as the agent's.
+            with anyio.CancelScope(shield=True), suppress(_SendStalled):
+                await self._body.athrow(_SendStalled())
         finally:
             with anyio.CancelScope(shield=True):
                 await self._body.aclose()
@@ -86,14 +91,15 @@ async def chat_completion_sse(
     completion_id: str,
     model: str,
     include_usage: bool,
-    on_end: Callable[[int, Usage | None, bool], Awaitable[None]],
+    on_end: Callable[[int, Usage | None, bool, str | None], Awaitable[None]],
     is_disconnected: Callable[[], Awaitable[bool]],
 ) -> AsyncGenerator[str, None]:
     """Yield the response body. `head` holds the events the caller already read from `rest`.
 
     A clean stream ends with `[DONE]`. A failed one ends with an error object instead, and a
     cut one (client gone, or stalled) ends without a closing line.
-    `on_end` gets the status, the usage seen, and whether the stream was cut short. It runs
+    `on_end` gets the status, the usage seen, whether the stream was cut short, and the outcome:
+    "error" when the client stalled, None otherwise. It runs
     before the closing events are sent, because clients hang up as soon as they read `[DONE]`,
     and that can cancel this generator.
     """
@@ -118,6 +124,7 @@ async def chat_completion_sse(
     head_events = iter(head)
     status = 200
     partial = False
+    outcome: str | None = None
     closing: list[str] = []
     try:
         # content is null for a tool-only reply, as in to_wire_response.
@@ -149,11 +156,20 @@ async def chat_completion_sse(
                     break
                 case ErrorEvent():
                     status, partial = 502, True
-                    closing.append(_sse(error_body(event.message, "api_error", None)))
+                    if event.timeout:
+                        # The status is already sent as 200, so the code is the only signal.
+                        body = error_body(BACKEND_TIMEOUT_MESSAGE, "api_error", "backend_timeout")
+                        closing.append(_sse(body))
+                    else:
+                        closing.append(_sse(error_body(event.message, "api_error", None)))
                     break
     except (GeneratorExit, asyncio.CancelledError):
         # Starlette closes or cancels the body when the client leaves, so this is a disconnect.
         status, partial = CLIENT_CLOSED, True
+        raise
+    except _SendStalled:
+        # The response threw the stall in. Recorded as an agent timeout: status 499, outcome error.
+        status, partial, outcome = CLIENT_CLOSED, True, "error"
         raise
     except Exception:
         status, partial = 500, True
@@ -161,7 +177,7 @@ async def chat_completion_sse(
     finally:
         with anyio.CancelScope(shield=True):
             await rest.aclose()
-            await on_end(status, usage, partial)
+            await on_end(status, usage, partial, outcome)
     for line in closing:
         yield line
 

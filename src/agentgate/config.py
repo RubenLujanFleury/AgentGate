@@ -15,7 +15,8 @@ class Settings:
     database_url: Postgres connection string.
     gateway_api_key: the key clients must send as Authorization: Bearer. Hidden from repr.
     backend: which adapter serves requests: "anthropic" or "openai_compat".
-    served_models: the model names GET /v1/models advertises.
+    served_models: the model names GET /v1/models advertises. A request for any other name
+        gets a 404 (model_not_found) before any upstream call.
     anthropic_api_key: key for the Anthropic API. Hidden from repr.
     openai_compat_base_url: base URL of an OpenAI-compatible endpoint, including /v1.
     openai_compat_api_key: optional key for that endpoint. Hidden from repr.
@@ -31,6 +32,7 @@ class Settings:
     anthropic_api_key: str | None = field(default=None, repr=False)
     openai_compat_base_url: str | None = None
     openai_compat_api_key: str | None = field(default=None, repr=False)
+    fallback_backend: str | None = None
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -41,17 +43,26 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     "anthropic", OPENAI_COMPAT_BASE_URL for "openai_compat". Optional: OPENAI_COMPAT_API_KEY,
     and SERVED_MODELS (comma-separated).
 
+    FALLBACK_BACKEND (optional) names a second backend, tried when the first keeps failing
+    before its first chunk. It needs the same variables as the backend it names.
+
     Failure modes: raises ValueError naming the variable if a required one is empty, or
-    naming the value if BACKEND is not a known backend.
+    naming the value if BACKEND or FALLBACK_BACKEND is not a known backend.
 
     Learn: the 12-factor config section on environment variables.
     """
     backend = env.get("BACKEND") or "anthropic"
     if backend not in BACKEND_NAMES:
         raise ValueError(f"BACKEND must be one of {', '.join(BACKEND_NAMES)}, got {backend!r}")
+    fallback = env.get("FALLBACK_BACKEND") or None
+    if fallback is not None and fallback not in BACKEND_NAMES:
+        raise ValueError(
+            f"FALLBACK_BACKEND must be one of {', '.join(BACKEND_NAMES)}, got {fallback!r}"
+        )
 
-    required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY"]
-    required.append("ANTHROPIC_API_KEY" if backend == "anthropic" else "OPENAI_COMPAT_BASE_URL")
+    required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY", _key_for(backend)]
+    if fallback is not None:
+        required.append(_key_for(fallback))
     for name in required:
         if not env.get(name):
             raise ValueError(f"{name} is required")
@@ -68,4 +79,10 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         openai_compat_base_url=env.get("OPENAI_COMPAT_BASE_URL") or None,
         openai_compat_api_key=env.get("OPENAI_COMPAT_API_KEY") or None,
+        fallback_backend=fallback,
     )
+
+
+def _key_for(backend: str) -> str:
+    """The variable a backend needs: its key, or for openai_compat, its base URL."""
+    return "ANTHROPIC_API_KEY" if backend == "anthropic" else "OPENAI_COMPAT_BASE_URL"

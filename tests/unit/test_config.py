@@ -120,3 +120,26 @@ def test_startup_errors_do_not_show_keys(bad: dict[str, str]) -> None:
 
     for secret in ("sk-ant-test", "gw-test", "sk-compat-test"):
         assert secret not in str(error.value)
+
+
+def test_fallback_backend_is_read_when_set() -> None:
+    env = ENV | {"FALLBACK_BACKEND": "openai_compat", "OPENAI_COMPAT_BASE_URL": "http://o:11434/v1"}
+
+    settings = load_settings(env)
+
+    assert settings.fallback_backend == "openai_compat"
+    assert settings.openai_compat_base_url == "http://o:11434/v1"
+
+
+def test_fallback_backend_is_none_when_unset() -> None:
+    assert load_settings(ENV).fallback_backend is None
+
+
+def test_fallback_backend_must_be_a_known_backend() -> None:
+    with pytest.raises(ValueError, match="FALLBACK_BACKEND|BACKEND"):
+        load_settings(ENV | {"FALLBACK_BACKEND": "gemini"})
+
+
+def test_fallback_backend_needs_its_own_settings() -> None:
+    with pytest.raises(ValueError, match="OPENAI_COMPAT_BASE_URL"):
+        load_settings(ENV | {"FALLBACK_BACKEND": "openai_compat"})

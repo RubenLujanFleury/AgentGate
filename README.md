@@ -30,7 +30,8 @@ required one is missing or empty.
 | `ANTHROPIC_API_KEY` | for `anthropic` | Your Anthropic key. The gateway uses it to call Claude. Never sent to clients. |
 | `OPENAI_COMPAT_BASE_URL` | for `openai_compat` | Base URL of the endpoint, including `/v1`. |
 | `OPENAI_COMPAT_API_KEY` | no | Key for that endpoint. Leave it empty for Ollama. |
-| `SERVED_MODELS` | no | Comma-separated model names to list on `GET /v1/models`. Default: `claude-haiku-5-5`. |
+| `FALLBACK_BACKEND` | no | `anthropic` or `openai_compat`. Tried when the `BACKEND` keeps failing before the first streamed chunk. Needs that backend's variables above. |
+| `SERVED_MODELS` | no | Comma-separated model names to list on `GET /v1/models`. A request for any other model gets a 404 with the code `model_not_found`, before any upstream call. Default: `claude-haiku-5-5`. |
 
 Generate a gateway key:
 
@@ -97,7 +98,7 @@ curl http://localhost:8000/v1/models -H "Authorization: Bearer $GATEWAY_API_KEY"
 Any OpenAI SDK works by setting its base URL to `http://<host>:8000/v1` and its
 API key to your gateway key.
 
-Served models: set by `SERVED_MODELS` (default `claude-haiku-5-5`).
+Served models: set by `SERVED_MODELS` (default `claude-haiku-5-5`). A request naming any other model gets a 404 (`model_not_found`), so add every model clients will use to this list.
 
 Every response carries an `x-request-id` header, and the server logs one line per request.
 
@@ -108,6 +109,7 @@ Errors use the OpenAI error shape: `{"error": {"message", "type", "code"}}`.
 - `401 invalid_api_key`: the `Authorization` header is missing, not `Bearer`, or has the wrong key.
 - `400`: a request field is invalid or unsupported. The message names the field.
 - Upstream status codes (such as `429`) pass through.
+- `504 backend_timeout`: the upstream call timed out (connect, pool, read or write).
 - `502`: other backend failures.
 
 ## Endpoints

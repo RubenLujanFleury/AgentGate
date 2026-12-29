@@ -45,6 +45,7 @@ TOOLS: list[dict[str, Any]] = [
 
 class _ScriptedBackend:
     name = "fake"
+    supports_tools = True
 
     def __init__(self, replies: list[Response]) -> None:
         self._replies = replies

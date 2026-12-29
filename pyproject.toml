@@ -84,3 +84,10 @@ type = "forbidden"
 source_modules = ["agentgate.resilience"]
 forbidden_modules = ["agentgate.api", "agentgate.storage", "agentgate.backends", "agentgate.__main__"]
 ignore_imports = ["agentgate.resilience.retry -> agentgate.backends.base"]
+
+[[tool.importlinter.contracts]]
+# The OpenTelemetry recorder (issue #48) adds ignore_imports = ["agentgate.observability.otel -> opentelemetry"].
+name = "only the OpenTelemetry recorder imports the SDK"
+type = "forbidden"
+source_modules = ["agentgate"]
+forbidden_modules = ["opentelemetry"]

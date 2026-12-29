@@ -22,7 +22,7 @@ Tool names are always recorded. Arguments and outputs are recorded only if conte
 |---|---|---|---|
 | `OBSERVABILITY` | `on`, `off` | `on` | `off` turns off all tracing and metrics. The gateway sends nothing to the Collector and keeps no tool pairing state. Not built yet. |
 | `CONTENT_CAPTURE` | `true`, `false` | `false` | When `true`, prompts, completions, tool arguments, and tool outputs are written to spans. When `false`, only structure is written. Read at startup, so a change needs a restart. Not built yet. |
-| `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Jaeger keeps traces. Set into Jaeger's Badger store as `ttl.spans`. Not built yet. |
+| `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Tempo keeps traces in the object store. Set in Tempo's configuration, with the key depending on the pinned Tempo version. Not built yet. |
 | `METRICS_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Prometheus keeps metrics. Set as Prometheus's retention flag. Not built yet. |
 | `TRACE_HASH_KEY` | any secret string | required when observability is on | The key for the session hash. Keep it secret, and do not change it, or the same run gets a new key. Not built yet. |
 | `SESSION_STORE` | `memory`, `redis` | `memory` | Where pending tool calls are kept. `memory` works for one gateway. `redis` lets several gateway instances share them and keeps them across a restart. Not built yet. |
@@ -36,7 +36,7 @@ Content capture is **off by default**. With it off, the trace store holds no pro
 Turn it on only if you need to read tool outputs or prompts while debugging. With it on:
 
 - Prompts and tool text are written to the trace store, which lives on the VM's disk until `TRACE_RETENTION` removes it.
-- Anyone who can open the Jaeger UI can read that text. Keep the UI off the public internet.
+- Anyone who can open Grafana can read that text. Keep Grafana off the public internet.
 
 To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway.
 
@@ -48,7 +48,7 @@ Set `OBSERVABILITY=off` and start the gateway without the `observability` Compos
 docker compose up -d
 ```
 
-This runs the gateway and Postgres only. The Collector, Prometheus, Grafana, and Jaeger do not start, and the gateway uses less memory. Requests still succeed.
+This runs the gateway and Postgres only. The Collector, Prometheus, Grafana, Tempo, and the object store do not start, and the gateway uses less memory. Requests still succeed.
 
 With `OBSERVABILITY=on`, start the stack with the profile:
 
@@ -60,7 +60,7 @@ If the Collector is down while observability is on, the gateway drops telemetry 
 
 ## Viewing traces
 
-Open the Jaeger UI, which runs on the VM and is not public. Each trace is one request. Calls that share a session key are one agent run. Open a tool span to see its name, its round-trip time, and, if content capture is on, its arguments and output.
+Open Grafana and choose Tempo in Explore. Grafana is not public. Each trace is one request. Calls that share a session key are one agent run. Open a tool span to see its name, its round-trip time, and, if content capture is on, its arguments and output.
 
 Prometheus and Grafana are reached the same way. Grafana includes a panel of per-key usage, read from the ledger.
 
@@ -70,8 +70,8 @@ With `SESSION_STORE=redis`, Redis keeps pending tool calls across a restart of t
 
 ## Versions
 
-- Jaeger v2, pinned in `compose.yaml`. Jaeger v1 is end-of-life.
-- Badger is the Jaeger trace store. It supports one node only, so a second gateway host would need a shared trace store (see ADR 0011).
+- Grafana Tempo, pinned in `compose.yaml`. Traces are stored in an S3-compatible object store, which every gateway replica can share (see ADR 0011).
+- The object store is an open decision. MinIO was requested, but its community image is no longer published.
 
 ## Related decisions
 

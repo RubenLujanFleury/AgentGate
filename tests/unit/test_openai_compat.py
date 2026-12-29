@@ -701,3 +701,28 @@ def test_cut_off_call_in_history_is_sent_upstream_as_an_empty_object() -> None:
     asyncio.run(_backend(handler).complete(Request(model="m", messages=history)))
 
     assert sent["messages"][0]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+def test_complete_rejects_null_as_argument_text() -> None:
+    # "null" is text that parses to None. It is not an absent argument, so the call is malformed.
+    reply = _reply(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_time", "arguments": "null"},
+                }
+            ],
+        },
+        finish="tool_calls",
+    )
+
+    with pytest.raises(BackendError):
+        asyncio.run(
+            _backend(lambda request: httpx.Response(200, json=reply)).complete(
+                Request(model="m", messages=[_user("time?")])
+            )
+        )

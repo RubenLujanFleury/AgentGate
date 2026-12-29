@@ -329,7 +329,7 @@ def _from_tool_call(call: object, finished: bool) -> ToolCallPart:
     if not (
         isinstance(call_id, str)
         and isinstance(name, str)
-        and (arguments is None or isinstance(arguments, dict))
+        and (isinstance(arguments, dict) or (arguments is None and not raw))
     ):
         raise BackendError("Upstream tool call was malformed")
     return ToolCallPart(id=call_id, name=name, arguments=arguments)

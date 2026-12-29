@@ -603,3 +603,19 @@ def test_empty_key_sends_no_auth_header_for_ollama() -> None:
     _collect(_backend(handler, api_key=""))
 
     assert "authorization" not in sent[0].headers
+
+
+def test_last_call_with_no_arguments_cut_by_length_gets_no_empty_object() -> None:
+    body = _sse(
+        _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "get_time"}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "get_weather"}}]}),
+        _chunk({}, finish="length"),
+    ) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [
+        ToolCallStart(index=0, id="call_a", name="get_time"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        ToolCallStart(index=1, id="call_b", name="get_weather"),
+        FinishEvent(finish_reason="length"),
+    ]

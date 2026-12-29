@@ -189,3 +189,16 @@ def test_tool_only_reply_has_null_content_and_json_arguments() -> None:
     assert message.tool_calls[0].function.arguments == '{"city": "Ottawa"}'
     assert wire.choices[0].finish_reason == "tool_calls"
     assert wire.usage.total_tokens == 8
+
+
+def test_content_filter_finish_reason_reaches_the_wire_response() -> None:
+    reply = Response(
+        id="msg_1",
+        model="claude-haiku",
+        created=1,
+        message=Message(role="assistant", parts=[TextPart(text="")]),
+        finish_reason="content_filter",
+        usage=Usage(prompt_tokens=5, completion_tokens=0),
+    )
+
+    assert to_wire_response(reply).choices[0].finish_reason == "content_filter"

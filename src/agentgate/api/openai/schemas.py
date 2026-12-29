@@ -79,7 +79,7 @@ class Usage(_Wire):
 class Choice(_Wire):
     index: int = Field(..., ge=0)
     message: AssistantMessage
-    finish_reason: Literal["stop", "length", "tool_calls"] | None = None
+    finish_reason: Literal["stop", "length", "tool_calls", "content_filter"] | None = None
 
 
 class ChatResponse(_Wire):

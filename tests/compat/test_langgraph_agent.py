@@ -18,6 +18,7 @@ from pydantic import SecretStr
 from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
+from agentgate.core.errors import BackendError
 from agentgate.core.types import (
     Message,
     Request,
@@ -81,7 +82,7 @@ def _text(text: str) -> Response:
 class _RecordingBackend(FakeBackend):
     """The scripted fake, plus a record of each request the gateway hands to the backend."""
 
-    def __init__(self, script: list[Response]) -> None:
+    def __init__(self, script: list[Response | BackendError]) -> None:
         super().__init__(script)
         self.requests: list[Request] = []
 
@@ -90,7 +91,9 @@ class _RecordingBackend(FakeBackend):
         return await super().complete(request)
 
 
-def _agent(script: list[Response], weather: BaseTool) -> tuple[Any, _RecordingBackend]:
+def _agent(
+    script: list[Response | BackendError], weather: BaseTool
+) -> tuple[Any, _RecordingBackend]:
     backend = _RecordingBackend(script)
     app = create_app(SETTINGS, backend, served_models=(MODEL,), ledger=InMemoryLedger())
     model = ChatOpenAI(

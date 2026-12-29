@@ -307,7 +307,12 @@ def _content_of(message: Message) -> str | list[dict[str, object]]:
             blocks.append({"type": "text", "text": part.text})
         elif isinstance(part, ToolCallPart):
             blocks.append(
-                {"type": "tool_use", "id": part.id, "name": part.name, "input": part.arguments}
+                {
+                    "type": "tool_use",
+                    "id": part.id,
+                    "name": part.name,
+                    "input": part.arguments or {},
+                }
             )
         elif isinstance(part, ToolResultPart):
             blocks.append(
@@ -366,6 +371,8 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
     )
+    stop = reply.get("stop_reason")
+    finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
     parts: list[Part] = [TextPart(text=text)]
     for block in content:
         if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -374,10 +381,11 @@ def _from_messages_reply(reply: dict[str, object], model: str) -> Response:
                 isinstance(tool_id, str) and isinstance(name, str) and isinstance(arguments, dict)
             ):
                 raise BackendError("Upstream tool call was malformed")
-            parts.append(ToolCallPart(id=tool_id, name=name, arguments=arguments))
-
-    stop = reply.get("stop_reason")
-    finish_reason = _FINISH_REASONS.get(stop) if isinstance(stop, str) else None
+            # Empty input on a call that did not finish normally means its arguments never arrived.
+            incomplete = not arguments and finish_reason != "tool_calls"
+            parts.append(
+                ToolCallPart(id=tool_id, name=name, arguments=None if incomplete else arguments)
+            )
 
     return Response(
         id=reply_id,

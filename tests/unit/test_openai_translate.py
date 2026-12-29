@@ -202,3 +202,23 @@ def test_content_filter_finish_reason_reaches_the_wire_response() -> None:
     )
 
     assert to_wire_response(reply).choices[0].finish_reason == "content_filter"
+
+
+def test_cut_off_tool_call_without_arguments_has_empty_string_arguments() -> None:
+    reply = Response(
+        id="msg_1",
+        model="claude-haiku",
+        created=1,
+        message=Message(
+            role="assistant",
+            parts=[ToolCallPart(id="call_1", name="get_time", arguments=None)],
+        ),
+        finish_reason="length",
+        usage=Usage(prompt_tokens=5, completion_tokens=3),
+    )
+
+    wire = to_wire_response(reply)
+
+    assert wire.choices[0].message.tool_calls is not None
+    assert wire.choices[0].message.tool_calls[0].function.arguments == ""
+    assert wire.choices[0].finish_reason == "length"

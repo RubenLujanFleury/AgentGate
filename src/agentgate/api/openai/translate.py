@@ -59,7 +59,10 @@ def to_wire_response(response: Response) -> ChatResponse:
     calls = [
         ToolCall(
             id=p.id,
-            function=FunctionCall(name=p.name, arguments=json.dumps(p.arguments)),
+            function=FunctionCall(
+                name=p.name,
+                arguments="" if p.arguments is None else json.dumps(p.arguments),
+            ),
         )
         for p in response.message.parts
         if isinstance(p, ToolCallPart)

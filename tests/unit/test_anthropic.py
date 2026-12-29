@@ -302,3 +302,24 @@ def test_complete_maps_each_documented_stop_reason(stop_reason: str, finish: str
     result = asyncio.run(backend.complete(_request(_user("hi"))))
 
     assert result.finish_reason == finish
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "arguments"),
+    [("tool_use", {}), ("max_tokens", None), ("end_turn", None)],
+)
+def test_complete_tool_call_with_empty_input_is_complete_only_on_tool_use(
+    stop_reason: str, arguments: dict[str, object] | None
+) -> None:
+    reply = {
+        "id": "msg_3",
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "get_time", "input": {}}],
+        "stop_reason": stop_reason,
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }
+
+    backend = _backend(lambda request: httpx.Response(200, json=reply))
+    result = asyncio.run(backend.complete(_request(_user("time?"))))
+
+    calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
+    assert calls[0].arguments == arguments

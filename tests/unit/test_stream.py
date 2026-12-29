@@ -211,23 +211,29 @@ def test_anthropic_tool_call_without_arguments_gets_an_empty_object() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stop_reason", "finish"),
-    [("tool_use", "tool_calls"), ("end_turn", "stop"), ("max_tokens", "length")],
+    ("stop_reason", "finish", "empty_object"),
+    [
+        ("tool_use", "tool_calls", True),
+        # A cut-off or unfinished call must not look complete, so it streams no arguments.
+        ("end_turn", "stop", False),
+        ("max_tokens", "length", False),
+    ],
 )
-def test_anthropic_tool_call_without_arguments_gets_an_empty_object_whatever_the_finish(
-    stop_reason: str, finish: Literal["stop", "length", "tool_calls"]
+def test_anthropic_tool_call_without_arguments_gets_an_empty_object_only_on_a_tool_call_finish(
+    stop_reason: str, finish: Literal["stop", "length", "tool_calls"], empty_object: bool
 ) -> None:
     backend = _replay(
         START, _tool_start(0, "toolu_a"), _tool_json(0, ""), _message_delta(stop_reason), STOP
     )
-
-    assert _collect(backend) == [
+    expected: list[StreamEvent] = [
         SEEN,
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
         USAGE,
-        ToolCallArgumentsDelta(index=0, arguments="{}"),
-        FinishEvent(finish_reason=finish),
     ]
+    if empty_object:
+        expected.append(ToolCallArgumentsDelta(index=0, arguments="{}"))
+
+    assert _collect(backend) == [*expected, FinishEvent(finish_reason=finish)]
 
 
 def test_anthropic_unknown_events_and_thinking_are_ignored() -> None:

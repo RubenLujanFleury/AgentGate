@@ -221,12 +221,14 @@ class _StreamTranslator:
 
     def _finish(self) -> list[StreamEvent]:
         reason = _FINISH_REASONS.get(self._stop_reason) if self._stop_reason else None
-        # A tool that takes no input streams no JSON at all. Same for every stop reason.
-        events = [
-            ToolCallArgumentsDelta(index=index, arguments="{}")
-            for index in self._tools.values()
-            if index not in self._tools_with_arguments
-        ]
+        events: list[StreamEvent] = []
+        if reason == "tool_calls":
+            # A tool that takes no input streams no JSON at all. A call cut off by length gets none.
+            events += [
+                ToolCallArgumentsDelta(index=index, arguments="{}")
+                for index in self._tools.values()
+                if index not in self._tools_with_arguments
+            ]
         return [*events, FinishEvent(finish_reason=reason)]
 
 

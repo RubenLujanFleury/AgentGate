@@ -12,3 +12,4 @@ reserved in advance, so check this index for what each ADR covers.
 | [0005](0005-stream-normalization.md) | Stream normalization: provider streams become core events, then OpenAI SSE | Accepted | Streaming (`core/stream.py`, `backends/*.stream`, `api/openai/streaming.py`) |
 | [0006](0006-stream-failure-cancel-and-partial-policy.md) | Stream failure, cancel, and partial-usage policy | Accepted | Stream policies (`api/openai/streaming.py`, `api/openai/routes.py`, ledger `partial` and time to first token) |
 | [0007](0007-one-model-per-request-no-model-fallback.md) | One model per request, no model fallback | Accepted | Served-model check (`api/openai/routes.py`), fallback (`resilience/retry.py`) |
+| [0008](0008-timeouts-and-outcomes.md) | Timeouts and ledger outcomes | Accepted | Timeout codes (`api/openai/errors.py`, `api/openai/streaming.py`), ledger `outcome` (`storage/migrations/0002_outcome.sql`) |

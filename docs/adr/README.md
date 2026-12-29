@@ -13,3 +13,4 @@ reserved in advance, so check this index for what each ADR covers.
 | [0006](0006-stream-failure-cancel-and-partial-policy.md) | Stream failure, cancel, and partial-usage policy | Accepted | Stream policies (`api/openai/streaming.py`, `api/openai/routes.py`, ledger `partial` and time to first token) |
 | [0007](0007-one-model-per-request-no-model-fallback.md) | One model per request, no model fallback | Accepted | Served-model check (`api/openai/routes.py`), fallback (`resilience/retry.py`) |
 | [0008](0008-timeouts-and-outcomes.md) | Timeouts and ledger outcomes | Accepted | Timeout codes (`api/openai/errors.py`, `api/openai/streaming.py`), ledger `outcome` (`storage/migrations/0002_outcome.sql`) |
+| [0009](0009-defer-anthropic-ingress.md) | Defer the Anthropic-format ingress | Accepted | Anthropic ingress (`/v1/messages`) postponed; ADR 0003's secondary ingress not built yet |

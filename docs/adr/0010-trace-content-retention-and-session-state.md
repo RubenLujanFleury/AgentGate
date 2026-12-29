@@ -10,7 +10,9 @@ First, the spans can hold prompts, completions, and tool arguments and outputs. 
 
 Second, traces and metrics grow without limit unless something removes them.
 
-Third, pairing a tool call with its result needs state that lives between requests. The state is held in memory today. One gateway instance then works, but a second instance cannot see the first one's pending calls, and a restart drops them.
+Third, pairing a tool call with its result needs state that lives between requests. No tool-pairing or conversation state is built yet. Once it is, one gateway instance works, but a second instance cannot see the first one's pending calls, and a restart drops them.
+
+Fourth, each conversation needs its own identity, so its requests can be grouped without merging different conversations. The gateway sees only the requests, not the client's conversation ID, and the client is not changed.
 
 ## Decision
 
@@ -18,21 +20,26 @@ Third, pairing a tool call with its result needs state that lives between reques
 - When `false`, spans and logs hold only structure: names, IDs, counts, sizes, durations, token counts, finish reasons, and outcomes. No prompt, completion, tool argument, or tool output text is written anywhere.
 - When `true`, the gateway also writes prompt and completion text, tool arguments, and tool outputs as span attributes.
 - Reason: the default must not leak what an agent is told or what a tool returns. The setting is read at startup, so a change needs a restart and cannot be flipped per request.
-- The session key is a keyed hash (HMAC) of the first user message, computed with a server secret, and it is always recorded. A plain hash would let anyone with the trace store test a guess at a short prompt. The key secret is read from `TRACE_HASH_KEY` and is never logged.
+- Conversation identity is derived from the messages, not from the API key. Each reply is fingerprinted: a keyed hash (HMAC, key `TRACE_HASH_KEY`) of the full message list plus the assistant's reply. The next request from the same conversation contains that same history, so its fingerprint finds the stored conversation ID and reuses it. A request with no match starts a new conversation with a new ID. The fingerprint is stored, never the text, and the key is never logged.
+- Each request is still its own trace. Requests from one conversation share a `conversation.id` attribute, so a conversation is a set of traces, not one merged trace.
+- Limit: two conversations with identical histories at the same moment map to the same ID. Accepted, because identical histories mean identical state.
 
 **Retention is a setting, and it defaults to 7 days.** `TRACE_RETENTION` sets how long traces are kept, and `METRICS_RETENTION` sets how long Prometheus keeps metrics. Both default to `168h`.
 - Reason: a week is enough to debug recent runs and short enough that captured content does not pile up. The owner can change either value without a code change.
 - The ledger in Postgres is not covered by this setting. Its retention is a separate decision and is not changed here.
 
-**Session state is held in Redis when more than one gateway instance runs.** `SESSION_STORE` takes `memory` or `redis`, and it is `memory` when unset. With `redis`, `REDIS_URL` gives the server. Pending tool calls are stored under the session key and the `tool_call_id`, with a time to live set by `PENDING_CALL_TTL` (default `1h`).
-- Reason for Redis: it expires keys natively, so there is no sweeper to write. Each lookup is a single fast read, which suits a check on every request. Any instance can read the state, so a second instance can take over.
+**Session state is held in Redis when more than one gateway instance runs.** `SESSION_STORE` takes `memory` or `redis`, and it is `memory` when unset. With `redis`, `REDIS_URL` gives the server. Pending tool calls are stored under the conversation ID and the `tool_call_id`, with a time to live set by `PENDING_CALL_TTL` (default `1h`).
+- Expiry: Redis drops expired keys on its own, but the gateway must still record a `no_result` span for each one. Each pending call is also added to a Redis sorted set scored by its deadline. A sweep in the gateway closes calls whose deadline has passed and removes them from the set. A call lost with Redis produces no span.
+- Reason for Redis: each lookup is a single fast read, which suits a check on every request. Any instance can read the state, so a second instance can take over.
+- Redis is part of the `observability` Compose profile. If Redis is down, requests still succeed and their tool spans are not recorded.
 - Persistence: the Redis service in Compose runs with append-only persistence (`appendonly yes`, `appendfsync everysec`) on a named volume. A crash or a restart then keeps pending calls, and a replacement gateway instance can pick them up.
 - Reason for not relying on the ledger: the ledger is the record of billed requests, and it stays in Postgres. Redis holds only the pending pairs needed to build spans. Losing them loses the tool-span detail for calls in flight at the time, and nothing billed.
 
 ## Consequences
 
 - `CONTENT_CAPTURE`, `TRACE_RETENTION`, `METRICS_RETENTION`, `TRACE_HASH_KEY`, `SESSION_STORE`, `REDIS_URL`, and `PENDING_CALL_TTL` are new settings. They are documented in `docs/observability.md`.
-- Redis becomes a second service in `compose.yaml`, with its own volume. This is a new runtime dependency, and the PR that adds it names it under "Dependency change".
+- Redis becomes a second service in `compose.yaml`, under the `observability` profile, with its own volume.
+- `CONVERSATION_IDLE_TTL` (default `24h`) sets how long a conversation fingerprint is kept after its last request. This is a new runtime dependency, and the PR that adds it names it under "Dependency change".
 - A Redis client library becomes a dependency of the gateway. It is installed only when `SESSION_STORE=redis` is used, but the package is still in the image.
 - Turning content capture on writes prompt and tool text to the trace store. The owner must treat that store as sensitive. The default keeps it empty of that content.
 - Trace retention is enforced by the trace store and the metrics store, not by the gateway. The exact setting name in each store is checked when the stack is built.

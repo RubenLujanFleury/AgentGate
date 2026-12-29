@@ -8,17 +8,17 @@ The gateway will record traces and metrics (ADR 0010 covers what the traces hold
 
 The choices are the instrumentation library, the component between the gateway and the stores, the trace store and its UI, the metrics store, the dashboard tool, and how the whole stack is switched off.
 
-The gateway runs on one VM under Docker Compose (ADR 0001), and the trace data may hold sensitive text when content capture is on (ADR 0010). That rules out a hosted service as the default, because the data would leave the VM.
+The target is a self-hosted kind (Kubernetes in Docker) cluster that runs more than one gateway replica. Docker Compose is used for local testing first, and both must run the same stack. The trace data may hold sensitive text when content capture is on (ADR 0010), so a hosted service is not the default: the data would leave our infrastructure.
 
-The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replaced because its Badger store is single-node, and the target cluster will run more than one gateway replica, so the trace store must be shared.
+The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replaced because its Badger store is single-node, and the target cluster runs more than one gateway replica, so the trace store must be shared.
 
 ## Decision
 
 **Instrumentation: the OpenTelemetry SDK, called from the gateway process.** Spans and metrics go through the recorder interface, so unit tests use a no-op recorder and the SDK is only one implementation.
 - Reason: OpenTelemetry is the vendor-neutral standard, and it has GenAI semantic conventions for model calls. Anything that reads OTLP can receive the data later.
 
-**Export: OTLP to an OpenTelemetry Collector.** The gateway sends to the Collector only. The Collector forwards traces to Tempo and metrics to Prometheus.
-- Reason: the Collector lets the store behind it change without a gateway change. It also batches and retries exports, so a slow store does not slow requests.
+**Export: OTLP to an OpenTelemetry Collector, for traces and metrics.** The gateway pushes both to the Collector. The Collector forwards traces to Tempo and metrics to Prometheus (through its Prometheus remote-write exporter).
+- Reason: the Collector is the production-grade choice. It lets the store behind it change without a gateway change, it batches and retries exports, and a slow store does not slow requests. The gateway exposes no `/metrics` endpoint, so there is one exporter for both signals.
 
 **Traces: Grafana Tempo with S3-compatible object storage.** Tempo writes trace blocks to an object store, so every gateway replica can share one trace store.
 - Reason: Tempo is open source, runs in Docker Compose for local testing and in Kubernetes for the kind cluster, and Grafana reads it. The same backend is used in both places, so there is no second swap later.
@@ -34,12 +34,12 @@ The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replace
 **Off switch: `OBSERVABILITY` (`on` or `off`, default `on`).**
 - `off`: the gateway uses the no-op recorder and does not start an exporter. No spans, metrics, or tool pairing state are recorded or written to Redis.
 - `on`: the gateway exports to the Collector. If the Collector is down, exports are dropped after a short timeout, and requests still succeed.
-- The observability services (Collector, Prometheus, Grafana, Tempo, and the object store) sit in a Compose profile named `observability`. Starting the gateway without that profile runs the gateway and Postgres only.
+- The observability services (Collector, Prometheus, Grafana, Tempo, the object store, and Redis) sit in a Compose profile named `observability`. Starting the gateway without that profile runs the gateway and Postgres only. With the profile off, tool spans are not recorded; requests still succeed.
 - Reason: the owner can run a lighter gateway when no agent needs traces. The gateway must never fail a request because telemetry is unavailable.
 
 ## Consequences
 
-- The Compose file gains four services under the `observability` profile. They use more memory on the VM than the gateway itself, so the VM size is checked before the profile is enabled by default.
+- The Compose file gains five services under the `observability` profile: the Collector, Prometheus, Grafana, Tempo, and the object store. Redis is also in the profile (ADR 0010). Together they use more memory than the gateway, so the host size is checked before the profile is enabled by default.
 - The Tempo, Collector, Prometheus, Grafana, and object-store image versions are pinned in `compose.yaml`. An upgrade is a separate PR.
 - RustFS is young. Its 1.0 release is recent, and the project's speed and compatibility claims are not independently checked. Tempo must be tested against it (writes, reads, and retention deletes) before the version is pinned. The project is not production, so changing the store later is acceptable.
 - `OBSERVABILITY=off` is a supported mode. Tests must cover it, and the docs say what it changes.
@@ -49,11 +49,11 @@ The trace store is Grafana Tempo. Jaeger v2 was considered first. It was replace
 
 - **Jaeger v2 with Badger.** Its span view is good, and it works for one gateway replica. Rejected as the trace store because Badger cannot be shared between replicas, and the target cluster runs more than one. Jaeger is still usable for a single-replica local run if needed.
 - **Zipkin.** Simpler, but less active development and a weaker attribute view than Jaeger.
-- **A hosted observability service.** Rejected as the default: traces may contain prompts and tool output, which would leave the VM. It could be added later as an exporter.
+- **A hosted observability service.** Rejected as the default: traces may contain prompts and tool output, which would leave our infrastructure. It could be added later as an exporter.
 - **No Collector, the gateway exports straight to each store.** Rejected: it ties the gateway to each store's protocol, and a slow store would block exports.
 
 ## When to revisit
 
-- The gateway runs on more than one host (the trace store changes).
-- The VM cannot hold the observability profile alongside the gateway.
+- The trace store's single-node limit is reached, or a store is needed for another reason.
+- The kind cluster cannot hold the observability services alongside the gateway.
 - The chosen object store changes, or the pinned Tempo version changes its retention key (the docs and this ADR change together).

@@ -34,7 +34,9 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 @tool
 def get_weather(city: str) -> str:
     """Get the current weather for a city: temperature in C and wind speed in km/h."""
-    places = httpx.get(GEOCODE_URL, params={"name": city, "count": 1}, timeout=10).json()
+    geocode = httpx.get(GEOCODE_URL, params={"name": city, "count": 1}, timeout=10)
+    geocode.raise_for_status()
+    places = geocode.json()
     if not places.get("results"):
         return f"No place named {city!r} was found."
     place = places["results"][0]
@@ -47,10 +49,13 @@ def get_weather(city: str) -> str:
             "timezone": "auto",
         },
         timeout=10,
-    ).json()["current"]
+    )
+    forecast.raise_for_status()
+    current = forecast.json()["current"]
     return (
-        f"{place['name']}, {place['country']}: {forecast['temperature_2m']} C, "
-        f"wind {forecast['wind_speed_10m']} km/h at {forecast['time']} (local time)"
+        f"{place['name']}, {place.get('country', 'unknown country')}: "
+        f"{current['temperature_2m']} C, "
+        f"wind {current['wind_speed_10m']} km/h at {current['time']} (local time)"
     )
 
 

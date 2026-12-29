@@ -5,6 +5,9 @@ run it. Start the gateway first, then:
 
     uv run python examples/langgraph_agent.py "What is the weather in Lisbon?"
 
+The get_weather tool calls the free Open-Meteo API, which needs no key, so the machine running this
+needs internet access.
+
 GATEWAY_API_KEY must be set in the environment. To load it from .env in Git Bash, run
 `set -a; . ./.env; set +a` first. GATEWAY_URL defaults to http://127.0.0.1:8000/v1.
 
@@ -17,17 +20,38 @@ only the names in its SERVED_MODELS, so for the Ollama backend set MODEL to a mo
 import os
 import sys
 
+import httpx
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
 
 @tool
 def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    return "18C and cloudy"
+    """Get the current weather for a city: temperature in C and wind speed in km/h."""
+    places = httpx.get(GEOCODE_URL, params={"name": city, "count": 1}, timeout=10).json()
+    if not places.get("results"):
+        return f"No place named {city!r} was found."
+    place = places["results"][0]
+    forecast = httpx.get(
+        FORECAST_URL,
+        params={
+            "latitude": place["latitude"],
+            "longitude": place["longitude"],
+            "current": "temperature_2m,wind_speed_10m",
+            "timezone": "auto",
+        },
+        timeout=10,
+    ).json()["current"]
+    return (
+        f"{place['name']}, {place['country']}: {forecast['temperature_2m']} C, "
+        f"wind {forecast['wind_speed_10m']} km/h at {forecast['time']} (local time)"
+    )
 
 
 def main() -> None:
@@ -49,6 +73,8 @@ def main() -> None:
         if isinstance(message, AIMessage):
             for call in message.tool_calls:
                 print(f"tool call: {call['name']}({call['args']})")
+        elif isinstance(message, ToolMessage):
+            print(f"tool result: {message.content}")
     print(result["messages"][-1].content)
 
 

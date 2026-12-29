@@ -304,6 +304,25 @@ def test_complete_maps_each_documented_stop_reason(stop_reason: str, finish: str
     assert result.finish_reason == finish
 
 
+def test_complete_two_empty_calls_cut_by_length_get_no_arguments() -> None:
+    reply = {
+        "id": "msg_4",
+        "content": [
+            {"type": "tool_use", "id": "toolu_a", "name": "get_time", "input": {}},
+            {"type": "tool_use", "id": "toolu_b", "name": "get_time", "input": {}},
+        ],
+        "stop_reason": "max_tokens",
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }
+
+    result = asyncio.run(_backend(lambda request: httpx.Response(200, json=reply)).complete(
+        _request(_user("time?"))
+    ))
+
+    calls = [part for part in result.message.parts if isinstance(part, ToolCallPart)]
+    assert [call.arguments for call in calls] == [None, None]
+
+
 @pytest.mark.parametrize(
     ("stop_reason", "arguments"),
     [("tool_use", {}), ("max_tokens", None), ("end_turn", None)],

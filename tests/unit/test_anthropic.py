@@ -281,3 +281,24 @@ def test_tool_use_reply_becomes_a_tool_call_with_finish_reason() -> None:
         TextPart(text=""),
         ToolCallPart(id="toolu_9", name="get_weather", arguments={"city": "Ottawa"}),
     ]
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "finish"),
+    [
+        ("refusal", "content_filter"),
+        ("model_context_window_exceeded", "length"),
+        ("server_timeout", "length"),
+        # Documented as unmapped: pause_turn asks the client to resend, and a schema failure
+        # discards the reply. Neither has a core finish reason.
+        ("pause_turn", None),
+        ("schema_enforcement_failed", None),
+    ],
+)
+def test_complete_maps_each_documented_stop_reason(stop_reason: str, finish: str | None) -> None:
+    reply = _reply() | {"stop_reason": stop_reason}
+
+    backend = _backend(lambda request: httpx.Response(200, json=reply))
+    result = asyncio.run(backend.complete(_request(_user("hi"))))
+
+    assert result.finish_reason == finish

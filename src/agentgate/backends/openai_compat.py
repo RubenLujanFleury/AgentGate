@@ -6,7 +6,7 @@ Each provider differs only in base URL and key. Ollama needs no key.
 import json
 import time
 from collections.abc import AsyncGenerator
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
@@ -23,6 +23,7 @@ from agentgate.core.stream import (
     end_with_terminal,
 )
 from agentgate.core.types import (
+    FinishReason,
     Message,
     Part,
     Request,
@@ -33,10 +34,13 @@ from agentgate.core.types import (
     Usage,
 )
 
-_FINISH_REASONS: dict[str, Literal["stop", "length", "tool_calls"]] = {
+_FINISH_REASONS: dict[str, FinishReason] = {
     "stop": "stop",
     "length": "length",
     "tool_calls": "tool_calls",
+    "content_filter": "content_filter",
+    # Unmapped on purpose: function_call is the deprecated form of tool_calls, and its streamed
+    # deltas are not read, so there is no call to finish.
 }
 
 

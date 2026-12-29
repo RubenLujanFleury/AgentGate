@@ -4,7 +4,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
@@ -21,6 +21,7 @@ from agentgate.core.stream import (
     end_with_terminal,
 )
 from agentgate.core.types import (
+    FinishReason,
     Message,
     Part,
     Request,
@@ -37,11 +38,16 @@ logger = logging.getLogger("agentgate.backends.anthropic")
 # If calls start failing after this bump, fall back to "2023-06-01" and check the migration notes.
 _API_VERSION = "2026-10-21"
 _NO_DETAIL = "no parsable error body"
-_FINISH_REASONS: dict[str, Literal["stop", "length", "tool_calls"]] = {
+_FINISH_REASONS: dict[str, FinishReason] = {
     "end_turn": "stop",
     "stop_sequence": "stop",
     "max_tokens": "length",
+    "model_context_window_exceeded": "length",
+    "server_timeout": "length",
     "tool_use": "tool_calls",
+    "refusal": "content_filter",
+    # Unmapped on purpose, so the finish has no reason: pause_turn (the client resends to
+    # continue) and schema_enforcement_failed (the reply is discarded). Neither is a stop.
 }
 
 

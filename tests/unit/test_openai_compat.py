@@ -425,7 +425,7 @@ def test_stream_without_done_marker_still_ends_cleanly_after_finish() -> None:
 
 
 def test_unmapped_finish_reason_becomes_finish_with_no_reason() -> None:
-    body = _sse(_chunk({}, finish="content_filter")) + DONE
+    body = _sse(_chunk({}, finish="something_new")) + DONE
 
     assert _collect(_backend(_stream_reply(body))) == [FinishEvent(finish_reason=None)]
 
@@ -603,3 +603,38 @@ def test_empty_key_sends_no_auth_header_for_ollama() -> None:
     _collect(_backend(handler, api_key=""))
 
     assert "authorization" not in sent[0].headers
+
+
+@pytest.mark.parametrize(
+    ("finish", "expected"),
+    [("content_filter", "content_filter"), ("function_call", None)],
+)
+def test_stream_maps_blocked_and_legacy_finish_reasons(
+    finish: str, expected: Literal["content_filter"] | None
+) -> None:
+    body = _sse(_chunk({}, finish=finish)) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [FinishEvent(finish_reason=expected)]
+
+
+@pytest.mark.parametrize(
+    ("finish", "expected"),
+    [("content_filter", "content_filter"), ("function_call", None)],
+)
+def test_complete_maps_blocked_and_legacy_finish_reasons(finish: str, expected: str | None) -> None:
+    reply = _reply({"role": "assistant", "content": "x"}, finish=finish)
+
+    backend = _backend(lambda request: httpx.Response(200, json=reply))
+    result = asyncio.run(backend.complete(Request(model="m", messages=[_user("hi")])))
+
+    assert result.finish_reason == expected
+
+
+def test_streamed_tool_call_ended_by_content_filter_gets_no_empty_object() -> None:
+    start = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_time"}}
+    body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish="content_filter")) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [
+        ToolCallStart(index=0, id="call_1", name="get_time"),
+        FinishEvent(finish_reason="content_filter"),
+    ]

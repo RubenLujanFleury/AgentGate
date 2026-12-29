@@ -380,3 +380,32 @@ def test_anthropic_connect_failure_raises_before_any_event() -> None:
 
     with pytest.raises(BackendError):
         _collect(_anthropic(handler))
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "finish"),
+    [
+        ("refusal", "content_filter"),
+        ("model_context_window_exceeded", "length"),
+        ("server_timeout", "length"),
+        ("pause_turn", None),
+        ("schema_enforcement_failed", None),
+    ],
+)
+def test_anthropic_stream_maps_each_documented_stop_reason(
+    stop_reason: str, finish: Literal["stop", "length", "tool_calls", "content_filter"] | None
+) -> None:
+    backend = _replay(START, _message_delta(stop_reason), STOP)
+
+    assert _collect(backend) == [SEEN, USAGE, FinishEvent(finish_reason=finish)]
+
+
+def test_anthropic_refused_tool_call_gets_no_empty_object() -> None:
+    backend = _replay(START, _tool_start(0, "toolu_a"), _message_delta("refusal"), STOP)
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="content_filter"),
+    ]

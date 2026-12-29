@@ -163,6 +163,7 @@ class _StreamTranslator:
     def __init__(self) -> None:
         self._tools: dict[int, int] = {}  # content block index -> tool call index
         self._settled: set[int] = set()  # calls whose arguments are final
+        self._stopped: set[int] = set()  # calls whose content block has stopped
         self._prompt_tokens: int | None = None
         self._completion_tokens: int | None = None
         self._stop_reason: str | None = None
@@ -191,18 +192,26 @@ class _StreamTranslator:
             case "message_start":
                 self._read_usage(event["message"])
                 return self.partial_usage()
-            case "content_block_start" if event["content_block"]["type"] == "tool_use":
+            case "content_block_stop":
+                index = self._tools.get(event["index"])
+                if index is not None:
+                    self._stopped.add(index)
+                return []
+            case "content_block_start":
+                # A stopped call is done once a later block starts. A call cut off by the token
+                # limit has no later block, so it never gets {}, even if its block stop arrived.
+                settled = self._settle_empty(sorted(self._stopped))
                 block = event["content_block"]
+                if block["type"] != "tool_use":
+                    return settled
                 index = self._tools[event["index"]] = len(self._tools)
-                return [ToolCallStart(index=index, id=block["id"], name=block["name"])]
+                return [*settled, ToolCallStart(index=index, id=block["id"], name=block["name"])]
             case "content_block_delta":
                 return self._translate_delta(event["index"], event["delta"])
             case "message_delta":
                 self._read_usage(event)
                 self._stop_reason = event["delta"].get("stop_reason")
                 return self.partial_usage()
-            case "content_block_stop":
-                return self._block_stopped(event["index"])
             case "message_stop":
                 return self._finish()
             case "error":
@@ -221,14 +230,11 @@ class _StreamTranslator:
                 return [ToolCallArgumentsDelta(index=index, arguments=delta["partial_json"])]
         return []
 
-    def _block_stopped(self, block_index: int) -> list[StreamEvent]:
-        # A tool block that stops normally is complete, so a call with no arguments gets {} now.
-        # A call cut off by the token limit never gets its stop, so it is not completed.
-        index = self._tools.get(block_index)
-        if index is None or index in self._settled:
-            return []
-        self._settled.add(index)
-        return [ToolCallArgumentsDelta(index=index, arguments="{}")]
+    def _settle_empty(self, finished: list[int]) -> list[StreamEvent]:
+        # A finished call with no arguments gets {}. Each call gets it once.
+        empty = [index for index in finished if index not in self._settled]
+        self._settled.update(empty)
+        return [ToolCallArgumentsDelta(index=index, arguments="{}") for index in empty]
 
     def _read_usage(self, holder: Any) -> None:
         # Counts are cumulative, so the latest one wins.
@@ -238,14 +244,8 @@ class _StreamTranslator:
 
     def _finish(self) -> list[StreamEvent]:
         reason = _FINISH_REASONS.get(self._stop_reason) if self._stop_reason else None
-        events: list[StreamEvent] = []
-        if reason == "tool_calls":
-            # A tool that takes no input streams no JSON at all. A call cut off by length gets none.
-            events += [
-                ToolCallArgumentsDelta(index=index, arguments="{}")
-                for index in self._tools.values()
-                if index not in self._settled
-            ]
+        # A call cut off by length is not finished, so it gets no {}.
+        events = self._settle_empty(list(self._tools.values())) if reason == "tool_calls" else []
         return [*events, FinishEvent(finish_reason=reason)]
 
 

@@ -321,7 +321,10 @@ def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
     ]
 
 
-@pytest.mark.parametrize("finish", ["tool_calls", "stop", "length"])
+@pytest.mark.parametrize(
+    ("finish", "empty_object"),
+    [("tool_calls", True), ("stop", False), ("length", False)],
+)
 @pytest.mark.parametrize(
     "function",
     [
@@ -330,19 +333,20 @@ def test_parallel_streamed_tool_calls_keep_their_own_indexes() -> None:
     ],
     ids=["empty_string", "omitted"],
 )
-def test_streamed_tool_call_with_no_parameters_gets_an_empty_object(
-    function: dict[str, Any], finish: Literal["stop", "length", "tool_calls"]
+def test_streamed_tool_call_with_no_parameters_gets_an_empty_object_only_on_a_tool_call_finish(
+    function: dict[str, Any],
+    finish: Literal["stop", "length", "tool_calls"],
+    empty_object: bool,
 ) -> None:
     start = {"index": 0, "id": "call_1", "type": "function", "function": function}
     body = _sse(_chunk({"tool_calls": [start]}), _chunk({}, finish=finish)) + DONE
 
     events = _collect(_backend(_stream_reply(body)))
 
-    assert events == [
-        ToolCallStart(index=0, id="call_1", name="get_time"),
-        ToolCallArgumentsDelta(index=0, arguments="{}"),
-        FinishEvent(finish_reason=finish),
-    ]
+    expected: list[StreamEvent] = [ToolCallStart(index=0, id="call_1", name="get_time")]
+    if empty_object:
+        expected.append(ToolCallArgumentsDelta(index=0, arguments="{}"))
+    assert events == [*expected, FinishEvent(finish_reason=finish)]
 
 
 def test_streamed_tool_call_with_arguments_in_pieces_and_empty_last_piece_is_unchanged() -> None:
@@ -370,7 +374,7 @@ def test_one_call_with_arguments_and_one_without_each_get_their_own_result() -> 
         _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "a"}}]}),
         _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"x": 1}'}}]}),
         _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "b"}}]}),
-        _chunk({}, finish="stop"),
+        _chunk({}, finish="tool_calls"),
     ) + DONE
 
     events = _collect(_backend(_stream_reply(body)))
@@ -380,7 +384,7 @@ def test_one_call_with_arguments_and_one_without_each_get_their_own_result() -> 
         ToolCallArgumentsDelta(index=0, arguments='{"x": 1}'),
         ToolCallStart(index=1, id="call_b", name="b"),
         ToolCallArgumentsDelta(index=1, arguments="{}"),
-        FinishEvent(finish_reason="stop"),
+        FinishEvent(finish_reason="tool_calls"),
     ]
 
 
@@ -599,3 +603,19 @@ def test_empty_key_sends_no_auth_header_for_ollama() -> None:
     _collect(_backend(handler, api_key=""))
 
     assert "authorization" not in sent[0].headers
+
+
+def test_last_call_with_no_arguments_cut_by_length_gets_no_empty_object() -> None:
+    body = _sse(
+        _chunk({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "get_time"}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _chunk({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "get_weather"}}]}),
+        _chunk({}, finish="length"),
+    ) + DONE
+
+    assert _collect(_backend(_stream_reply(body))) == [
+        ToolCallStart(index=0, id="call_a", name="get_time"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        ToolCallStart(index=1, id="call_b", name="get_weather"),
+        FinishEvent(finish_reason="length"),
+    ]

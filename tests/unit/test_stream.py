@@ -211,23 +211,29 @@ def test_anthropic_tool_call_without_arguments_gets_an_empty_object() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stop_reason", "finish"),
-    [("tool_use", "tool_calls"), ("end_turn", "stop"), ("max_tokens", "length")],
+    ("stop_reason", "finish", "empty_object"),
+    [
+        ("tool_use", "tool_calls", True),
+        # A cut-off or unfinished call must not look complete, so it streams no arguments.
+        ("end_turn", "stop", False),
+        ("max_tokens", "length", False),
+    ],
 )
-def test_anthropic_tool_call_without_arguments_gets_an_empty_object_whatever_the_finish(
-    stop_reason: str, finish: Literal["stop", "length", "tool_calls"]
+def test_anthropic_tool_call_without_arguments_gets_an_empty_object_only_on_a_tool_call_finish(
+    stop_reason: str, finish: Literal["stop", "length", "tool_calls"], empty_object: bool
 ) -> None:
     backend = _replay(
         START, _tool_start(0, "toolu_a"), _tool_json(0, ""), _message_delta(stop_reason), STOP
     )
-
-    assert _collect(backend) == [
+    expected: list[StreamEvent] = [
         SEEN,
         ToolCallStart(index=0, id="toolu_a", name="get_weather"),
         USAGE,
-        ToolCallArgumentsDelta(index=0, arguments="{}"),
-        FinishEvent(finish_reason=finish),
     ]
+    if empty_object:
+        expected.append(ToolCallArgumentsDelta(index=0, arguments="{}"))
+
+    assert _collect(backend) == [*expected, FinishEvent(finish_reason=finish)]
 
 
 def test_anthropic_unknown_events_and_thinking_are_ignored() -> None:
@@ -374,3 +380,83 @@ def test_anthropic_connect_failure_raises_before_any_event() -> None:
 
     with pytest.raises(BackendError):
         _collect(_anthropic(handler))
+
+
+def _block_stop(index: int) -> dict[str, Any]:
+    return {"type": "content_block_stop", "index": index}
+
+
+def test_anthropic_empty_call_completed_before_a_later_cut_gets_an_empty_object() -> None:
+    backend = _replay(
+        START,
+        _tool_start(0, "toolu_a"),
+        _block_stop(0),
+        _tool_start(1, "toolu_b"),
+        _message_delta("max_tokens"),
+        STOP,
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments="{}"),
+        ToolCallStart(index=1, id="toolu_b", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_call_cut_before_its_block_stops_is_not_completed() -> None:
+    backend = _replay(START, _tool_start(0, "toolu_a"), _message_delta("max_tokens"), STOP)
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_cut_call_with_partial_arguments_keeps_them_and_gets_no_empty_object() -> None:
+    backend = _replay(
+        START,
+        _tool_start(0, "toolu_a"),
+        _tool_json(0, '{"text": "The oc'),
+        _message_delta("max_tokens"),
+        STOP,
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        ToolCallArgumentsDelta(index=0, arguments='{"text": "The oc'),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_block_stop_alone_does_not_complete_a_call_cut_by_length() -> None:
+    # The stop comes, but no later block starts, so nothing says this call is done.
+    backend = _replay(
+        START, _tool_start(0, "toolu_a"), _block_stop(0), _message_delta("max_tokens"), STOP
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="length"),
+    ]
+
+
+def test_anthropic_block_stop_then_end_turn_gets_no_empty_object() -> None:
+    backend = _replay(
+        START, _tool_start(0, "toolu_a"), _block_stop(0), _message_delta("end_turn"), STOP
+    )
+
+    assert _collect(backend) == [
+        SEEN,
+        ToolCallStart(index=0, id="toolu_a", name="get_weather"),
+        USAGE,
+        FinishEvent(finish_reason="stop"),
+    ]

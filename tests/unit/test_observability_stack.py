@@ -149,7 +149,14 @@ def test_the_setup_steps_set_the_collector_endpoint() -> None:
     assert f"OTEL_EXPORTER_OTLP_ENDPOINT={COLLECTOR_ENDPOINT}" in setup
 
 
-def test_env_example_points_the_gateway_at_the_collector_on_the_compose_network() -> None:
+def test_env_example_leaves_the_collector_endpoint_out_by_default() -> None:
     lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
-    assert f"OTEL_EXPORTER_OTLP_ENDPOINT={COLLECTOR_ENDPOINT}" in lines
+    active = [line for line in lines if line.startswith("OTEL_EXPORTER_OTLP_ENDPOINT=")]
+    assert all(line.split("=", 1)[1].strip() == "" for line in active)
+    commented = f"# OTEL_EXPORTER_OTLP_ENDPOINT={COLLECTOR_ENDPOINT}"
+    assert commented in lines
+    comment_block = lines[: lines.index(commented)]
+    preceding = " ".join(comment_block[-3:])
+    assert "observability profile" in preceding
+    assert "set" in preceding.lower()
     assert "localhost" not in " ".join(lines)

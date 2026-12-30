@@ -137,6 +137,7 @@ def test_streamed_request_span_stays_open_until_the_stream_ends(
     request = spans["request"]
     assert stream.parent is not None and stream.parent.span_id == request.context.span_id
     assert stream.attributes is not None
+    assert stream.attributes["request.id"] == response.headers["x-request-id"]
     assert stream.attributes["gen_ai.usage.output_tokens"] == 2
     assert stream.attributes["gen_ai.response.finish_reason"] == "stop"
     assert isinstance(stream.attributes["time_to_first_token_ms"], float)

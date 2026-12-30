@@ -9,12 +9,26 @@ from contextlib import contextmanager
 
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import Counter, Histogram, MeterProvider
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from agentgate.observability.recorder import AttributeValue, Span
 
+DEFAULT_SERVICE_NAME = "agentgate"
 _PROPAGATOR = TraceContextTextMapPropagator()
+
+
+def build_resource() -> Resource:
+    """Resource for traces and metrics.
+
+    service.name precedence: OTEL_SERVICE_NAME, then service.name in OTEL_RESOURCE_ATTRIBUTES,
+    then agentgate. Explicit attributes beat detected ones inside the SDK, so the detected
+    values are passed on top of the default.
+    """
+    return Resource.create(
+        {"service.name": DEFAULT_SERVICE_NAME, **OTELResourceDetector().detect().attributes}
+    )
 
 
 class _OtelSpan:

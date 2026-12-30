@@ -75,6 +75,8 @@ If the Collector is down while observability is on, telemetry is dropped after a
 
 ## Viewing traces
 
+Once a tracer and meter provider are built with the AgentGate resource, the service name in traces and metrics is `agentgate` by default. Set `OTEL_SERVICE_NAME` to override it, or set `service.name` in `OTEL_RESOURCE_ATTRIBUTES`; `OTEL_SERVICE_NAME` wins over `OTEL_RESOURCE_ATTRIBUTES`.
+
 Open Grafana and choose Tempo in Explore. Grafana is not public. Each trace is one request. Filter by `conversation.id` to see one conversation. Open a tool span to see its name, its round-trip time, and, if content capture is on, its arguments and output.
 
 Grafana also has a panel of per-key usage, read from the ledger.

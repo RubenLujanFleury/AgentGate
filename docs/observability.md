@@ -67,13 +67,9 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`), then:
+3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`). Then start the stack with `make observability-up` (monolithic Tempo), or `TEMPO_MODE=distributed make observability-up` for distributed Tempo. See [Trace store](#trace-store-tempo-and-rustfs).
 
-   ```
-   docker compose --profile observability up -d
-   ```
-
-   This adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis.
+   Each command adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis. Without make, pass `--profile observability --profile tempo-monolithic` (or `tempo-distributed`) to `docker compose up -d`.
 
 If the Collector is down while observability is on, telemetry is dropped after a short timeout and requests keep working. A request never fails because telemetry is unavailable.
 
@@ -91,6 +87,68 @@ Redis is part of the `observability` profile. Conversation fingerprints live the
 - **Redis writes:** Redis saves its data to disk every second, so a Redis restart keeps almost everything.
 - **Redis lost, or not running:** requests still succeed, and tool spans for calls in that window are not recorded. Billing is not affected, because billing is recorded in Postgres.
 - **Expiry:** a pending call that passes `PENDING_CALL_TTL` is closed as `no_result` by a sweep in the gateway.
+
+## Trace store: Tempo and RustFS
+
+Traces are stored by Grafana Tempo in RustFS, an S3-compatible object store. Both are in the `observability` profile. Tempo runs in one of two modes, chosen by `TEMPO_MODE` (set in `.env` or the shell):
+
+- `monolithic` (default): one Tempo process. No Kafka.
+- `distributed`: one Tempo process per component, with Kafka as the write queue. Use it when one Tempo process is the bottleneck.
+
+Both modes read and write the same `tempo` bucket in RustFS, so blocks written in one mode stay readable in the other. Tempo's retention (`TRACE_RETENTION`, default `168h`) is set in both modes. In distributed mode the backend scheduler and worker apply it, and the worker must reach the scheduler for it to run. The delete itself is not tested yet (issue #54).
+
+One command per mode. Each starts the `observability` profile with that mode's Tempo:
+
+```
+make observability-up                          # monolithic (default)
+TEMPO_MODE=distributed make observability-up   # distributed, adds Kafka
+```
+
+The same commands without make:
+
+```
+docker compose --profile observability --profile tempo-monolithic up -d
+docker compose --profile observability --profile tempo-distributed up -d
+```
+
+Tempo's OTLP receiver is on `127.0.0.1:4318` and its query API on `127.0.0.1:3200` on the host, in both modes. RustFS is not published to the host.
+
+Consumers on the Compose network (Grafana's Tempo datasource and the Collector's trace exporter) use different service names in each mode. `make observability-up` sets them for you:
+
+| Mode | Query address (`TEMPO_QUERY_URL`, for Grafana) | OTLP address (`TEMPO_OTLP_ENDPOINT`, for the Collector) |
+|---|---|---|
+| `monolithic` (default) | `http://tempo:3200` | `tempo:4318` |
+| `distributed` | `http://query-frontend:3200` | `distributor:4318` |
+
+Without make, set both variables to the values for your mode in the same command as `docker compose`.
+
+### Switching modes
+
+Stop the stack first, then start it in the other mode. Switching drops traces that are still in memory or in Kafka. Traces already written to RustFS are kept. Switch when no traffic is running.
+
+```
+docker compose stop tempo distributor live-store block-builder backend-scheduler backend-worker querier query-frontend kafka
+TEMPO_MODE=distributed make observability-up
+```
+
+### Versions and checks
+
+| Image | Pinned version | Used by |
+|---|---|---|
+| `grafana/tempo` | `3.1.2` | both modes |
+| `rustfs/rustfs` | `1.1.0` | both modes |
+| `amazon/aws-cli` | `2.44.10` | creates the `tempo` bucket once (`rustfs-init`) |
+| `apache/kafka` | `4.4.0` | distributed only |
+
+The Tempo configurations are `deploy/tempo/monolithic.yaml` and `deploy/tempo/distributed.yaml`. They follow Tempo 3.1.2's example configs. Compose passes the RustFS keys and `TRACE_RETENTION` into each Tempo container, with defaults (`agentgate-rustfs` and `168h`), so nothing is required. To change them, set them in `.env`. Tempo's `-config.expand-env` reads only plain `${NAME}`, so the configs have no defaults of their own.
+
+RustFS credentials default to test values. Set `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY` in `.env` to replace them.
+
+### Known limits
+
+- Switching modes drops traces still in memory or in Kafka. Switch when no traffic is running (see above).
+- The Collector (issue #52) is not on `main` yet. Until it is, the gateway does not send spans to Tempo, so the path is tested with a direct OTLP write to Tempo.
+- The distributed config runs one instance of each component. It is a test topology, not a sized one.
 
 ## Versions
 

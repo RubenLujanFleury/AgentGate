@@ -173,3 +173,9 @@ def test_pending_call_ttl_parses_seconds_minutes_and_hours(text: str, seconds: i
 def test_pending_call_ttl_rejects_a_bare_number() -> None:
     with pytest.raises(ValueError, match="PENDING_CALL_TTL"):
         load_settings({**ENV, "PENDING_CALL_TTL": "3600"})
+
+
+@pytest.mark.parametrize("text", ["0s", "0m", "0h", "0", "-5s", "-1h"])
+def test_pending_call_ttl_rejects_zero_and_negative(text: str) -> None:
+    with pytest.raises(ValueError, match="PENDING_CALL_TTL"):
+        load_settings({**ENV, "PENDING_CALL_TTL": text})

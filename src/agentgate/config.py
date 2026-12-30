@@ -103,11 +103,14 @@ def load_settings(env: Mapping[str, str]) -> Settings:
 
 
 def _parse_duration(text: str, name: str) -> int:
-    """Seconds from a duration like 90s, 15m or 1h. A bare number is rejected."""
+    """Seconds from a duration like 90s, 15m or 1h. A bare number and zero are rejected."""
     match = re.fullmatch(r"(\d+)([smh])", text)
     if match is None:
         raise ValueError(f"{name} must look like 90s, 15m or 1h, got {text!r}")
-    return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    if seconds <= 0:
+        raise ValueError(f"{name} must be greater than zero, got {text!r}")
+    return seconds
 
 
 def _key_for(backend: str) -> str:

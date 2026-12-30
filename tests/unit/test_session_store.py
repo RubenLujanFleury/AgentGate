@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import uuid4
 
 import fakeredis
@@ -200,5 +201,113 @@ def test_redis_pending_call_is_readable_by_another_instance() -> None:
         finally:
             await writer.aclose()
             await reader.aclose()
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+class _RacingClient:
+    """Proxies a Redis client; runs `before_removal` once, just before the sweep removes a call."""
+
+    def __init__(self, client: redis.asyncio.Redis, before_removal: Callable[[], Any]) -> None:
+        self._client = client
+        self._before_removal = before_removal
+        self.armed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    async def _fire(self) -> None:
+        if self.armed:
+            self.armed = False
+            await self._before_removal()
+
+    async def delete(self, *names: str) -> Any:
+        await self._fire()
+        return await self._client.delete(*names)
+
+    def pipeline(self, transaction: bool = True) -> "_RacingPipeline":
+        return _RacingPipeline(self, self._client.pipeline(transaction=transaction))
+
+
+class _RacingPipeline:
+    def __init__(self, owner: _RacingClient, inner: Any) -> None:
+        self._owner = owner
+        self._inner = inner
+
+    async def __aenter__(self) -> "_RacingPipeline":
+        await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: object) -> Any:
+        return await self._inner.__aexit__(*exc)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def execute(self) -> Any:
+        await self._owner._fire()
+        return await self._inner.execute()
+
+
+def test_resolve_racing_a_sweep_is_answered_by_exactly_one_side() -> None:
+    # Resolve lands in the middle of the sweep. Either it wins and the sweep returns nothing,
+    # or the sweep wins and resolve returns nothing. Both returning the payload is the bug.
+    async def scenario() -> None:
+        server = fakeredis.FakeServer()
+        clock = FakeClock()
+        resolver = RedisSessionStore(
+            fakeredis.FakeAsyncRedis(server=server), namespace="race", clock=clock
+        )
+        resolved: list[str | None] = []
+
+        async def resolve_now() -> None:
+            resolved.append(await resolver.resolve_pending("conv-1", "call-1"))
+
+        racing = _RacingClient(fakeredis.FakeAsyncRedis(server=server), before_removal=resolve_now)
+        sweeper = RedisSessionStore(racing, namespace="race", clock=clock)  # type: ignore[arg-type]
+        try:
+            await sweeper.add_pending("conv-1", "call-1", "payload")
+            clock.now += PENDING_TTL + 1
+            racing.armed = True
+
+            swept = await sweeper.sweep_expired()
+            resolve_result = resolved[0] if resolved else None
+
+            assert (swept == []) != (resolve_result is None), (swept, resolve_result)
+        finally:
+            await racing._client.aclose()
+            await resolver._client.aclose()
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_key_outlives_its_deadline_by_the_grace_period(backend: str) -> None:
+    # ADR 0010: the key lives for pending_ttl plus grace, so the sweep can still read it.
+    async def scenario() -> None:
+        clock = FakeClock()
+        async with open_store(backend, clock=clock) as store:
+            await store.add_pending("conv-1", "call-1", "payload")
+
+            clock.now += PENDING_TTL + GRACE - 1
+            assert await store.get_pending("conv-1", "call-1") == "payload"
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+def test_redis_key_ttl_includes_the_grace_period() -> None:
+    async def scenario() -> None:
+        client = fakeredis.FakeAsyncRedis()
+        try:
+            store = RedisSessionStore(client, namespace="ttl", pending_ttl=PENDING_TTL, grace=GRACE)
+            await store.add_pending("conv-1", "call-1", "payload")
+
+            (key,) = await client.keys("ttl:pending:*")
+            pttl_ms = await client.pttl(key)
+
+            # PTTL counts down in real time, so allow a few seconds of slack below the total.
+            assert (PENDING_TTL + GRACE - 5) * 1000 < pttl_ms <= (PENDING_TTL + GRACE) * 1000
+        finally:
+            await client.aclose()
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)

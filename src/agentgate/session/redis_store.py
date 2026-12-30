@@ -79,13 +79,16 @@ class RedisSessionStore:
         closed: list[ExpiredCall] = []
         for raw_member in members:
             member = _text(raw_member)
-            # Only the sweep whose ZREM removes the member closes the call.
-            if not await self._client.zrem(self._deadlines_key, member):
-                continue
             conversation_id, tool_call_id = json.loads(member)
             key = self._key(conversation_id, tool_call_id)
-            value = await self._client.get(key)
-            await self._client.delete(key)
-            if value is not None:
+            # One transaction: a resolve either runs entirely before it (and the sweep sees
+            # nothing) or entirely after it (and resolve sees nothing).
+            async with self._client.pipeline(transaction=True) as pipe:
+                pipe.zrem(self._deadlines_key, member)
+                pipe.get(key)
+                pipe.delete(key)
+                removed, value, _ = await pipe.execute()
+            # Only the sweep whose ZREM removes the member closes the call.
+            if removed and value is not None:
                 closed.append(ExpiredCall(conversation_id, tool_call_id, _text(value)))
         return closed

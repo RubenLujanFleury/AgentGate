@@ -8,10 +8,31 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 
 from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.metrics import Counter, Histogram, MeterProvider
+from opentelemetry.sdk.metrics import MeterProvider as SdkMeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 from agentgate.observability.recorder import AttributeValue, Span
+
+
+def otlp_recorder(endpoint: str) -> tuple["OtelRecorder", TracerProvider, SdkMeterProvider]:
+    """A recorder whose spans and metrics go over OTLP/HTTP to the Collector at `endpoint`.
+
+    Export runs on background threads, so a failed export is logged by the SDK and never
+    reaches the request. Returns the providers too, so a caller can flush them.
+    """
+    base = endpoint.rstrip("/")
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(f"{base}/v1/traces")))
+    meter_provider = SdkMeterProvider(
+        metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter(f"{base}/v1/metrics"))]
+    )
+    recorder = OtelRecorder(tracer_provider=tracer_provider, meter_provider=meter_provider)
+    return recorder, tracer_provider, meter_provider
 
 
 class _OtelSpan:

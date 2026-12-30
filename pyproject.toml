@@ -24,7 +24,9 @@ dev = [
     "mypy",
     "openai>=3.69.1",
     "pytest",
+    "pyyaml>=6.0.5",
     "ruff",
+    "types-pyyaml>=6.0.12.20261230",
 ]
 
 [build-system]

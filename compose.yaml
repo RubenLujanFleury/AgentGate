@@ -1,8 +1,8 @@
 # Compose profiles. A service with `profiles: [name]` starts only with `--profile name`.
 # Services without a profile start with plain `docker compose up` (app and db today).
 #
-# Profile `observability` (issues #52, #53, #56 add these services; none exist yet):
-#   OpenTelemetry Collector, Prometheus, Grafana, Tempo, the object store, Redis.
+# Profile `observability`: OpenTelemetry Collector, Prometheus, Grafana, Redis (issue #52).
+# Tempo and the object store come with issue #53; the Collector's trace exporter points at Tempo.
 # Start with: docker compose --profile observability up -d
 # Set OBSERVABILITY=off in .env to run without it. See docs/observability.md.
 services:
@@ -39,6 +39,57 @@ services:
     volumes:
       - ollama:/root/.ollama
 
+  # OpenTelemetry Collector: the gateway sends OTLP to otel-collector:4318 on the Compose network.
+  # Not published to the host, so a gateway run on the host cannot reach it without a port mapping.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    profiles: ["observability"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - prometheus
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=168h  # METRICS_RETENTION
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  # Dashboards are provisioned from deploy/grafana. Admin password: GRAFANA_ADMIN_PASSWORD in .env.
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  # Session store for SESSION_STORE=redis. Append-only, fsync every second, data in a named volume.
+  redis:
+    image: redis:8.2.13
+    profiles: ["observability"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
+
 volumes:
   pgdata:
   ollama:
+  prometheus-data:
+  grafana-data:
+  redis-data:

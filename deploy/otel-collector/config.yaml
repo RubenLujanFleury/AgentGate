@@ -1,0 +1,27 @@
+# OpenTelemetry Collector (contrib). The gateway sends OTLP here (port 4318, HTTP).
+# Traces go to Tempo (issue #53, not in Compose yet: until it runs, trace export fails and the
+# Collector logs it). Metrics go to Prometheus by remote write.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  otlp_http/tempo:
+    endpoint: http://tempo:4318
+    tls:
+      insecure: true
+  prometheus_remote_write:
+    endpoint: http://prometheus:9090/api/v1/write
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_http/tempo]
+    metrics:
+      receivers: [otlp]
+      exporters: [prometheus_remote_write]

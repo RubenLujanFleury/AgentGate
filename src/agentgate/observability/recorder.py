@@ -53,14 +53,22 @@ class NoopRecorder:
         return None
 
 
-def make_recorder(mode: str) -> Recorder:
-    """The recorder for an OBSERVABILITY setting ("on" or "off").
+def make_recorder(mode: str, otlp_endpoint: str | None = None) -> Recorder:
+    """The recorder for an OBSERVABILITY setting ("on" or "off") and an OTLP endpoint.
 
-    "off" wires the no-op recorder. "on" also wires the no-op recorder for now, because the
-    OpenTelemetry exporter is not built yet (issue #48). It logs that, so "on" is never silent.
+    "off" wires the no-op recorder and exports nothing. "on" with an endpoint wires the
+    OpenTelemetry recorder, which exports to the Collector. "on" without an endpoint logs a
+    warning and records nothing, so "on" is never silent.
     """
-    if mode == "on":
+    if mode == "off":
+        return NoopRecorder()
+    if otlp_endpoint is None:
         logging.getLogger("agentgate.observability").warning(
-            "OBSERVABILITY=on, but trace and metric export is not built yet; recording nothing"
+            "OBSERVABILITY=on, but OTEL_EXPORTER_OTLP_ENDPOINT is not set; recording nothing"
         )
-    return NoopRecorder()
+        return NoopRecorder()
+    # Imported here: otel.py imports this module for the protocol types.
+    from agentgate.observability.otel import otlp_recorder
+
+    recorder, _, _ = otlp_recorder(otlp_endpoint)
+    return recorder

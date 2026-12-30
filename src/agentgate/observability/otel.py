@@ -4,13 +4,12 @@ This is the only module that imports opentelemetry. Spans nest through the SDK's
 context, so a span opened inside another one becomes its child.
 """
 
-import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import Counter, Histogram, MeterProvider
-from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import TracerProvider
 
 from agentgate.observability.recorder import AttributeValue, Span
@@ -19,14 +18,15 @@ DEFAULT_SERVICE_NAME = "agentgate"
 
 
 def build_resource() -> Resource:
-    """Resource for traces and metrics. service.name is agentgate unless OTEL_SERVICE_NAME is set.
+    """Resource for traces and metrics.
 
-    ponytail: an explicit service.name would beat the env var inside the SDK, so the default is
-    only passed when the env var is unset.
+    service.name precedence: OTEL_SERVICE_NAME, then service.name in OTEL_RESOURCE_ATTRIBUTES,
+    then agentgate. Explicit attributes beat detected ones inside the SDK, so the detected
+    values are passed on top of the default.
     """
-    if os.environ.get("OTEL_SERVICE_NAME"):
-        return Resource.create()
-    return Resource.create({"service.name": DEFAULT_SERVICE_NAME})
+    return Resource.create(
+        {"service.name": DEFAULT_SERVICE_NAME, **OTELResourceDetector().detect().attributes}
+    )
 
 
 class _OtelSpan:

@@ -34,6 +34,8 @@ class Message(_Wire):
     content: str | list[TextContentPart] | None = None
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
+    # Used only for conversation identity (ADR 0012): it is part of the fingerprint, so a client
+    # that echoes a named assistant's name keeps its conversation. It is not sent upstream.
     name: str | None = None
 
 

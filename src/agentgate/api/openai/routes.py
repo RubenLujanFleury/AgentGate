@@ -9,7 +9,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import AbstractContextManager, aclosing
+from contextlib import AbstractContextManager
 
 from fastapi import APIRouter, Depends
 from fastapi import Request as HttpRequest
@@ -81,13 +81,24 @@ class _ReplyBuilder:
         return message
 
 
-async def _tap(
-    events: AsyncGenerator[StreamEvent, None], builder: _ReplyBuilder
-) -> AsyncGenerator[StreamEvent, None]:
-    async with aclosing(events):
-        async for event in events:
-            builder.add(event)
-            yield event
+class _Tap:
+    """Feeds the reply builder from the backend stream.
+
+    This is a class, not a generator: a generator that was never started ignores aclose(), so a
+    client that leaves before the head events are used up would leave the upstream stream open.
+    """
+
+    def __init__(self, events: AsyncGenerator[StreamEvent, None], builder: _ReplyBuilder) -> None:
+        self._events = events
+        self._builder = builder
+
+    async def __anext__(self) -> StreamEvent:
+        event = await anext(self._events)
+        self._builder.add(event)
+        return event
+
+    async def aclose(self) -> None:
+        await self._events.aclose()
 
 
 def _set_reply_attributes(span: Span, reply: Response) -> None:
@@ -203,6 +214,12 @@ def openai_router(
             # Only the fingerprint is stored. A store outage must not fail the answer.
             if hash_key is None or conversations is None or conversation_id is None:
                 return
+            # The reply carries the name of the assistant this conversation is with: the most
+            # recent named assistant message in the request. A client that echoes it matches.
+            named = [m["name"] for m in history if m["role"] == "assistant" and m.get("name")]
+            name = named[-1] if named else None
+            if name is not None:
+                reply_message = {**reply_message, "name": name}
             try:
                 await conversations.remember(
                     fingerprint(hash_key, [*history, reply_message]), conversation_id
@@ -316,7 +333,7 @@ def openai_router(
                 return CancellingStreamingResponse(
                     chat_completion_sse(
                         head,
-                        _tap(events, reply_builder),
+                        _Tap(events, reply_builder),
                         completion_id=completion_id,
                         model=body.model,
                         include_usage=bool(

@@ -27,7 +27,7 @@ from agentgate.core.stream import (
 )
 from agentgate.core.types import Message, Response, TextPart, ToolCallPart, Usage
 from agentgate.observability.otel import OtelRecorder
-from agentgate.session.conversations import MemoryConversationStore
+from agentgate.session.conversations import ConversationStore, MemoryConversationStore
 
 MODEL = "claude-haiku-5-5"
 GATEWAY_KEY = "gw-test-key"
@@ -128,7 +128,7 @@ def exporter() -> InMemorySpanExporter:
 def _client(
     backend: FakeBackend,
     exporter: InMemorySpanExporter,
-    store: MemoryConversationStore | None = None,
+    store: ConversationStore | None = None,
 ) -> TestClient:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -270,6 +270,57 @@ def test_parallel_requests_with_the_same_history_split_into_two_conversations(
 
     assert winner == first
     assert loser != first
+
+
+def test_two_runs_with_the_same_history_keep_separate_conversation_ids(
+    exporter: InMemorySpanExporter,
+) -> None:
+    client = _client(FakeBackend(script=[TEXT_REPLY] * 5), exporter)
+    history = [USER1, ASSISTANT_TEXT, USER2]
+
+    run_a = _send(client, exporter, [USER1])
+    run_b = _send(client, exporter, [USER1])
+    next_1 = _send(client, exporter, history)
+    next_2 = _send(client, exporter, history)
+    spare = _send(client, exporter, history)
+
+    # Identical histories cannot be told apart, so which run gets which ID is arbitrary. What
+    # must hold: each run has its own ID, each entry is claimed once, and no third claim gets one.
+    assert run_a != run_b
+    assert {next_1, next_2} == {run_a, run_b}
+    assert spare not in {run_a, run_b}
+
+
+def test_a_named_assistant_reply_keeps_its_name_for_the_next_turn(
+    exporter: InMemorySpanExporter,
+) -> None:
+    named = {"role": "assistant", "name": "planner", "content": "earlier"}
+    client = _client(FakeBackend(script=[TEXT_REPLY, TEXT_REPLY]), exporter)
+
+    first = _send(client, exporter, [USER1, named, USER2])
+    # The client echoes the reply with the same name it sent on the earlier assistant message.
+    echoed = {"role": "assistant", "name": "planner", "content": "hello"}
+    second = _send(client, exporter, [USER1, named, USER2, echoed, USER3])
+
+    assert second == first
+
+
+def test_a_store_outage_still_answers_with_a_new_conversation_id(
+    exporter: InMemorySpanExporter,
+) -> None:
+    class BrokenStore:
+        async def remember(self, fingerprint: str, conversation_id: str) -> None:
+            raise RuntimeError("store is down")
+
+        async def claim(self, fingerprint: str) -> str | None:
+            raise RuntimeError("store is down")
+
+    client = _client(FakeBackend(script=[TEXT_REPLY, TEXT_REPLY]), exporter, BrokenStore())
+
+    first = _send(client, exporter, [USER1])
+    second = _send(client, exporter, [USER1, ASSISTANT_TEXT, USER2])
+
+    assert first and second and first != second
 
 
 def test_a_client_retry_of_the_same_request_starts_a_new_conversation(

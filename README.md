@@ -33,6 +33,7 @@ required one is missing or empty.
 | `OPENAI_COMPAT_API_KEY` | no | Key for that endpoint. Leave it empty for Ollama. |
 | `FALLBACK_BACKEND` | no | `anthropic` or `openai_compat`. Tried when the `BACKEND` keeps failing before the first streamed chunk. Needs that backend's variables above. |
 | `SERVED_MODELS` | no | Comma-separated model names to list on `GET /v1/models`. A request for any other model gets a 404 with the code `model_not_found`, before any upstream call. Default: `claude-haiku-5-5`. |
+| `TRACE_HASH_KEY` | when `OBSERVABILITY=on` (the default) | A secret string that keys the conversation fingerprints. Changing it starts new conversation IDs. The gateway will not start with observability on and this unset. |
 
 Generate a gateway key:
 

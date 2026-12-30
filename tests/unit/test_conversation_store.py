@@ -88,6 +88,49 @@ def test_parallel_claims_of_one_fingerprint_have_exactly_one_winner(backend: str
     assert results.count(None) == 19
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_entries_for_one_fingerprint_are_claimed_one_each(backend: str) -> None:
+    # Two runs with the same history each keep their own entry (ADR 0012, colliding histories).
+    async def scenario() -> list[str | None]:
+        store = _store(backend, FakeClock())
+        await store.remember("fp-1", "conv-a")
+        await store.remember("fp-1", "conv-b")
+        return [await store.claim("fp-1") for _ in range(3)]
+
+    claimed = _run(scenario)
+
+    assert sorted(claimed[:2]) == ["conv-a", "conv-b"]
+    assert claimed[2] is None
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_parallel_claims_take_each_entry_once(backend: str) -> None:
+    async def scenario() -> list[str | None]:
+        store = _store(backend, FakeClock())
+        for index in range(2):
+            await store.remember("fp-1", f"conv-{index}")
+        return list(await asyncio.gather(*(store.claim("fp-1") for _ in range(20))))
+
+    results = _run(scenario)
+
+    assert sorted(r for r in results if r is not None) == ["conv-0", "conv-1"]
+    assert results.count(None) == 18
+
+
+def test_memory_store_drops_expired_entries_when_it_remembers_another() -> None:
+    clock = FakeClock()
+    store = MemoryConversationStore(ttl=TTL, clock=clock)
+
+    async def scenario() -> None:
+        await store.remember("fp-old", "conv-old")
+        clock.now += TTL
+        await store.remember("fp-new", "conv-new")
+
+    _run(scenario)
+
+    assert "fp-old" not in store._entries
+
+
 def test_memory_store_forgets_a_fingerprint_after_its_ttl() -> None:
     clock = FakeClock()
 
@@ -101,15 +144,15 @@ def test_memory_store_forgets_a_fingerprint_after_its_ttl() -> None:
 
 
 def test_redis_store_keeps_the_fingerprint_in_the_key_with_a_ttl() -> None:
-    async def scenario() -> tuple[list[Any], int, Any]:
+    async def scenario() -> tuple[list[Any], int, list[Any]]:
         client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())
         store = RedisConversationStore(client, namespace="t", ttl=TTL)
         await store.remember("fp-1", "conv-a")
         keys = await client.keys("*")
-        return keys, await client.pttl(keys[0]), await client.get(keys[0])
+        return keys, await client.pttl(keys[0]), await client.lrange(keys[0], 0, -1)
 
-    keys, ttl_ms, value = _run(scenario)
+    keys, ttl_ms, values = _run(scenario)
 
     assert len(keys) == 1 and b"fp-1" in keys[0]
     assert 0 < ttl_ms <= TTL * 1000
-    assert value == b"conv-a"
+    assert values == [b"conv-a"]

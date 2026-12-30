@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
@@ -43,10 +45,11 @@ REPLY = Response(
 
 class _Receiver(BaseHTTPRequestHandler):
     paths: list[str] = []
+    bodies: dict[str, bytes] = {}
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
-        self.rfile.read(length)
+        _Receiver.bodies[self.path] = self.rfile.read(length)
         _Receiver.paths.append(self.path)
         self.send_response(200)
         self.send_header("Content-Length", "0")
@@ -60,6 +63,7 @@ class _Receiver(BaseHTTPRequestHandler):
 def collector() -> Iterator[str]:
     """A fake Collector on a free port. Yields its base URL; _Receiver.paths holds the POSTs."""
     _Receiver.paths = []
+    _Receiver.bodies = {}
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Receiver)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -73,6 +77,27 @@ def _closed_port_url() -> str:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     return f"http://127.0.0.1:{port}"
+
+
+def _service_name(path: str) -> str:
+    """The service.name on the resource of the OTLP payload the fake Collector received at path."""
+    if path == "/v1/traces":
+        request: Any = ExportTraceServiceRequest()
+        request.ParseFromString(_Receiver.bodies[path])
+        attributes = request.resource_spans[0].resource.attributes
+    else:
+        request = ExportMetricsServiceRequest()
+        request.ParseFromString(_Receiver.bodies[path])
+        attributes = request.resource_metrics[0].resource.attributes
+    return str(next(a.value.string_value for a in attributes if a.key == "service.name"))
+
+
+def _export_and_read_service_names(collector: str) -> dict[str, str]:
+    recorder, tracer_provider, meter_provider = otlp_recorder(collector)
+    _client(recorder).post("/v1/chat/completions", json=BODY)
+    tracer_provider.force_flush()
+    meter_provider.force_flush()
+    return {path: _service_name(path) for path in ("/v1/traces", "/v1/metrics")}
 
 
 def _client(recorder: Any) -> TestClient:
@@ -120,3 +145,26 @@ def test_a_stopped_collector_does_not_fail_the_request_and_the_failure_is_logged
 
     assert response.status_code == 200
     assert "Failed to export spans batch" in caplog.text
+
+
+def test_exported_spans_and_metrics_default_to_service_name_agentgate(
+    collector: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OTEL_SERVICE_NAME", raising=False)
+    monkeypatch.delenv("OTEL_RESOURCE_ATTRIBUTES", raising=False)
+
+    assert _export_and_read_service_names(collector) == {
+        "/v1/traces": "agentgate",
+        "/v1/metrics": "agentgate",
+    }
+
+
+def test_otel_service_name_env_var_is_exported_on_spans_and_metrics(
+    collector: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "other")
+
+    assert _export_and_read_service_names(collector) == {
+        "/v1/traces": "other",
+        "/v1/metrics": "other",
+    }

@@ -32,7 +32,9 @@ LATENCY_BUCKETS_MS = [100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 6000
 TTFT_BUCKETS_MS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000]
 
 
-def build_meter_provider(readers: Sequence[MetricReader]) -> SdkMeterProvider:
+def build_meter_provider(
+    readers: Sequence[MetricReader], resource: Resource | None = None
+) -> SdkMeterProvider:
     views = [
         View(
             instrument_name=LATENCY,
@@ -43,7 +45,7 @@ def build_meter_provider(readers: Sequence[MetricReader]) -> SdkMeterProvider:
             aggregation=ExplicitBucketHistogramAggregation(TTFT_BUCKETS_MS),
         ),
     ]
-    return SdkMeterProvider(metric_readers=list(readers), views=views)
+    return SdkMeterProvider(metric_readers=list(readers), views=views, resource=resource)
 
 
 def otlp_recorder(endpoint: str) -> tuple["OtelRecorder", TracerProvider, SdkMeterProvider]:
@@ -53,10 +55,11 @@ def otlp_recorder(endpoint: str) -> tuple["OtelRecorder", TracerProvider, SdkMet
     reaches the request. Returns the providers too, so a caller can flush them.
     """
     base = endpoint.rstrip("/")
-    tracer_provider = TracerProvider()
+    resource = build_resource()
+    tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(f"{base}/v1/traces")))
     meter_provider = build_meter_provider(
-        [PeriodicExportingMetricReader(OTLPMetricExporter(f"{base}/v1/metrics"))]
+        [PeriodicExportingMetricReader(OTLPMetricExporter(f"{base}/v1/metrics"))], resource
     )
     recorder = OtelRecorder(tracer_provider=tracer_provider, meter_provider=meter_provider)
     return recorder, tracer_provider, meter_provider

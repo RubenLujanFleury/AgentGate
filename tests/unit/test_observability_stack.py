@@ -88,6 +88,18 @@ def test_grafana_provisions_the_prometheus_datasource_and_the_dashboard_folder()
     assert provider["providers"][0]["options"]["path"] == "/var/lib/grafana/dashboards"
 
 
+def test_grafana_provisions_a_tempo_datasource_on_the_compose_network() -> None:
+    datasource = yaml.safe_load(
+        (ROOT / "deploy/grafana/provisioning/datasources/tempo.yml").read_text("utf-8")
+    )
+    source = datasource["datasources"][0]
+    assert source["name"] == "Tempo"
+    assert source["uid"] == "tempo"
+    assert source["type"] == "tempo"
+    assert source["url"] == "http://tempo:3200"
+    assert source["jsonData"]["tracesToMetrics"]["datasourceUid"] == "prometheus"
+
+
 def _prometheus_name(otel_name: str) -> str:
     """How the Collector's remote-write exporter renames a gateway metric in Prometheus."""
     return otel_name.replace(".", "_")

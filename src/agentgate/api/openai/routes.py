@@ -22,6 +22,8 @@ from agentgate.backends.base import Backend
 from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable, RequestRejected
 from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
 from agentgate.core.types import Request, Response, Usage
+from agentgate.observability import Recorder
+from agentgate.observability.gateway_metrics import RequestSample, record_request
 from agentgate.resilience.retry import Attempts
 from agentgate.storage.ledger import Ledger, LedgerRow
 
@@ -44,6 +46,7 @@ def openai_router(
     served_models: tuple[str, ...],
     api_key: str,
     ledger: Ledger,
+    recorder: Recorder,
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(bearer_auth(api_key))])
 
@@ -60,6 +63,10 @@ def openai_router(
         # Usage from every attempt that failed before its first chunk. Each one was billed
         # upstream, so the row adds it to the answering attempt's usage.
         failed_usage: Usage | None = None
+        # When the first backend call started. Set just before attempts.run.
+        upstream_started: float | None = None
+        # The exception class name of a failed request, for gateway.errors.
+        error_type: str | None = None
 
         async def record(
             status: int,
@@ -70,6 +77,24 @@ def openai_router(
         ) -> None:
             answered_by = backends[attempts.index]
             total = _sum_usage(failed_usage, usage)
+            latency_ms = (time.perf_counter() - started) * 1000
+            record_request(
+                recorder,
+                RequestSample(
+                    model=body.model,
+                    status=status,
+                    latency_ms=latency_ms,
+                    overhead_ms=(
+                        (upstream_started - started) * 1000
+                        if upstream_started is not None
+                        else latency_ms
+                    ),
+                    ttft_ms=first_token_ms,
+                    input_tokens=total.prompt_tokens if total else None,
+                    output_tokens=total.completion_tokens if total else None,
+                    error_type=outcome if outcome is not None else error_type,
+                ),
+            )
             await ledger.record(
                 LedgerRow(
                     request_id=request_id,
@@ -82,7 +107,7 @@ def openai_router(
                     input_tokens=total.prompt_tokens if total else None,
                     output_tokens=total.completion_tokens if total else None,
                     cost=None,
-                    total_latency_ms=(time.perf_counter() - started) * 1000,
+                    total_latency_ms=latency_ms,
                     time_to_first_token_ms=first_token_ms,
                     fallback_used=attempts.index > 0,
                     partial=partial,
@@ -149,6 +174,7 @@ def openai_router(
                 raise ModelUnavailable(body.model)
             request = to_core_request(body)
             if body.stream:
+                upstream_started = time.perf_counter()
                 events, head = await attempts.run(
                     request, lambda backend: open_stream(backend, request)
                 )
@@ -169,17 +195,18 @@ def openai_router(
                     media_type="text/event-stream",
                     completion_id=completion_id,
                 )
+            upstream_started = time.perf_counter()
             reply = await attempts.run(request, lambda backend: complete_once(backend, request))
             status = 200
             return to_wire_response(reply)
-        except RequestRejected:
-            status = 400
+        except RequestRejected as exc:
+            status, error_type = 400, type(exc).__name__
             raise
-        except ModelUnavailable:
-            status = 404
+        except ModelUnavailable as exc:
+            status, error_type = 404, type(exc).__name__
             raise
         except BackendError as exc:
-            status = backend_status(exc)
+            status, error_type = backend_status(exc), type(exc).__name__
             raise
         finally:
             # An open stream writes its own row when it ends.

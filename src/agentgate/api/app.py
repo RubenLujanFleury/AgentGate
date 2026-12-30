@@ -12,6 +12,7 @@ from agentgate.api.openai.errors import install_openai_error_handlers
 from agentgate.api.openai.routes import openai_router
 from agentgate.backends.base import Backend
 from agentgate.config import Settings
+from agentgate.observability import NoopRecorder, Recorder
 from agentgate.storage.ledger import InMemoryLedger, Ledger
 
 logger = logging.getLogger("agentgate.access")
@@ -23,6 +24,7 @@ def create_app(
     served_models: tuple[str, ...] = (),
     ledger: Ledger | None = None,
     fallback: Backend | None = None,
+    recorder: Recorder | None = None,
 ) -> FastAPI:
     """Build the FastAPI app from the given settings and backend.
 
@@ -56,6 +58,7 @@ def create_app(
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
+            recorder if recorder is not None else NoopRecorder(),
         )
     )
     install_openai_error_handlers(app)

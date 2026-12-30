@@ -143,3 +143,33 @@ def test_fallback_backend_must_be_a_known_backend() -> None:
 def test_fallback_backend_needs_its_own_settings() -> None:
     with pytest.raises(ValueError, match="OPENAI_COMPAT_BASE_URL"):
         load_settings(ENV | {"FALLBACK_BACKEND": "openai_compat"})
+
+
+def test_session_store_defaults_to_memory_with_one_hour_pending_ttl() -> None:
+    settings = load_settings(ENV)
+
+    assert settings.session_store == "memory"
+    assert settings.redis_url is None
+    assert settings.pending_call_ttl_seconds == 3600
+
+
+def test_redis_session_store_requires_redis_url() -> None:
+    with pytest.raises(ValueError, match="REDIS_URL"):
+        load_settings({**ENV, "SESSION_STORE": "redis"})
+
+
+def test_unknown_session_store_is_rejected() -> None:
+    with pytest.raises(ValueError, match="SESSION_STORE"):
+        load_settings({**ENV, "SESSION_STORE": "sqlite"})
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("90s", 90), ("15m", 900), ("1h", 3600)])
+def test_pending_call_ttl_parses_seconds_minutes_and_hours(text: str, seconds: int) -> None:
+    settings = load_settings({**ENV, "PENDING_CALL_TTL": text})
+
+    assert settings.pending_call_ttl_seconds == seconds
+
+
+def test_pending_call_ttl_rejects_a_bare_number() -> None:
+    with pytest.raises(ValueError, match="PENDING_CALL_TTL"):
+        load_settings({**ENV, "PENDING_CALL_TTL": "3600"})

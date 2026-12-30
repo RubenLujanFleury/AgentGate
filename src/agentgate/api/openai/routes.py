@@ -8,6 +8,7 @@ only the Backend protocol from backends/.
 import logging
 import time
 from collections.abc import AsyncGenerator, Sequence
+from contextlib import AbstractContextManager
 
 from fastapi import APIRouter, Depends
 from fastapi import Request as HttpRequest
@@ -22,8 +23,8 @@ from agentgate.backends.base import Backend
 from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable, RequestRejected
 from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
 from agentgate.core.types import Request, Response, Usage
-from agentgate.observability import Recorder
 from agentgate.observability.gateway_metrics import UNKNOWN_MODEL, RequestSample, record_request
+from agentgate.observability.recorder import AttributeValue, NoopRecorder, Recorder, Span
 from agentgate.resilience.retry import Attempts
 from agentgate.storage.ledger import Ledger, LedgerRow
 
@@ -41,14 +42,22 @@ def _sum_usage(*usages: Usage | None) -> Usage | None:
     )
 
 
+def _set_reply_attributes(span: Span, reply: Response) -> None:
+    span.set_attribute("gen_ai.usage.input_tokens", reply.usage.prompt_tokens)
+    span.set_attribute("gen_ai.usage.output_tokens", reply.usage.completion_tokens)
+    if reply.finish_reason is not None:
+        span.set_attribute("gen_ai.response.finish_reason", reply.finish_reason)
+
+
 def openai_router(
     backends: Sequence[Backend],
     served_models: tuple[str, ...],
     api_key: str,
     ledger: Ledger,
-    recorder: Recorder,
+    recorder: Recorder | None = None,
 ) -> APIRouter:
-    router = APIRouter(dependencies=[Depends(bearer_auth(api_key))])
+    recorder = recorder if recorder is not None else NoopRecorder()
+    router = APIRouter(dependencies=[Depends(bearer_auth(api_key, recorder))])
 
     @router.post("/v1/chat/completions", response_model=ChatResponse)
     async def chat_completions(
@@ -118,45 +127,70 @@ def openai_router(
                 )
             )
 
+        def backend_span(backend: Backend) -> AbstractContextManager[Span]:
+            return recorder.span(
+                "backend.call",
+                {
+                    "request.id": request_id,
+                    "gen_ai.system": backend.name,
+                    "gen_ai.request.model": body.model,
+                },
+            )
+
         async def complete_once(backend: Backend, request: Request) -> Response:
             # A plain reply that cannot be used was still billed. Its usage joins the row.
             nonlocal failed_usage
-            try:
-                return await backend.complete(request)
-            except BackendError as exc:
-                failed_usage = _sum_usage(failed_usage, exc.usage)
-                raise
+            with backend_span(backend) as span:
+                try:
+                    reply = await backend.complete(request)
+                except BackendError as exc:
+                    failed_usage = _sum_usage(failed_usage, exc.usage)
+                    raise
+                _set_reply_attributes(span, reply)
+                return reply
 
         async def open_stream(
             backend: Backend, request: Request
         ) -> tuple[AsyncGenerator[StreamEvent, None], list[StreamEvent]]:
             # Reads up to the first content event. Nothing is sent before then, so a failure
-            # here can still be retried or become a normal JSON error.
+            # here can still be retried or become a normal JSON error. The backend span ends
+            # here too: the stream's own span covers the rest of the stream.
             nonlocal failed_usage, first_token_ms
-            events = backend.stream(request)
-            # Usage events may come first; they are held and replayed into the stream.
-            head: list[StreamEvent] = []
-            attempt_usage: Usage | None = None
-            try:
-                first = await anext(events)
-                while isinstance(first, UsageEvent):
-                    attempt_usage = first.usage
-                    head.append(first)
+            with backend_span(backend):
+                events = backend.stream(request)
+                # Usage events may come first; they are held and replayed into the stream.
+                head: list[StreamEvent] = []
+                attempt_usage: Usage | None = None
+                try:
                     first = await anext(events)
-                if isinstance(first, ErrorEvent):
-                    await events.aclose()
-                    if first.timeout:
-                        raise BackendTimeout(first.message)
-                    raise BackendError(first.message)
-            except BaseException:
-                # This attempt failed, or the request was cancelled, but the usage reported so
-                # far was still billed. It joins the row.
-                failed_usage = _sum_usage(failed_usage, attempt_usage)
-                raise
-            if isinstance(first, TextDelta | ToolCallStart):
-                first_token_ms = (time.perf_counter() - started) * 1000
-            head.append(first)
-            return events, head
+                    while isinstance(first, UsageEvent):
+                        attempt_usage = first.usage
+                        head.append(first)
+                        first = await anext(events)
+                    if isinstance(first, ErrorEvent):
+                        await events.aclose()
+                        if first.timeout:
+                            raise BackendTimeout(first.message)
+                        raise BackendError(first.message)
+                except BaseException:
+                    # This attempt failed, or the request was cancelled, but the usage reported
+                    # so far was still billed. It joins the row.
+                    failed_usage = _sum_usage(failed_usage, attempt_usage)
+                    raise
+                if isinstance(first, TextDelta | ToolCallStart):
+                    first_token_ms = (time.perf_counter() - started) * 1000
+                head.append(first)
+                return events, head
+
+        def stream_span_attributes() -> dict[str, AttributeValue]:
+            attributes: dict[str, AttributeValue] = {
+                "request.id": request_id,
+                "gen_ai.system": backends[attempts.index].name,
+                "gen_ai.request.model": body.model,
+            }
+            if first_token_ms is not None:
+                attributes["time_to_first_token_ms"] = first_token_ms
+            return attributes
 
         async def record_stream(
             status: int,
@@ -198,6 +232,8 @@ def openai_router(
                         ),
                         on_end=record_stream,
                         is_disconnected=http_request.is_disconnected,
+                        recorder=recorder,
+                        span_attributes=stream_span_attributes(),
                     ),
                     media_type="text/event-stream",
                     completion_id=completion_id,

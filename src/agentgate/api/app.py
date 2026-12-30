@@ -35,6 +35,7 @@ def create_app(
     - GET /health returns 200 while the process is up, with body {"status": "ok"}.
     - GET /version returns 200 with body {"message": settings.commit_hash}.
     - Every response carries x-request-id, and every request logs one line with it.
+    - `recorder` gets the spans for each request (default: no-op). See observability/.
 
     Failure modes: mapped to OpenAI error envelopes (api/openai/errors.py).
 
@@ -52,6 +53,7 @@ def create_app(
     def version() -> dict[str, str]:
         return {"message": settings.commit_hash}
 
+    recorder = recorder if recorder is not None else NoopRecorder()
     backends = (backend,) if fallback is None else (backend, fallback)
     app.include_router(
         openai_router(
@@ -64,7 +66,7 @@ def create_app(
     )
     install_openai_error_handlers(app)
 
-    app.add_middleware(_RequestIdMiddleware)
+    app.add_middleware(_RequestIdMiddleware, recorder=recorder)
     return app
 
 
@@ -75,8 +77,9 @@ class _RequestIdMiddleware:
     send, so a client that stops reading blocks that send and a cut stream never ends.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, recorder: Recorder) -> None:
         self.app = app
+        self._recorder = recorder
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -86,17 +89,24 @@ class _RequestIdMiddleware:
         # The chat route reads this from request.state for its ledger row.
         scope.setdefault("state", {})["request_id"] = rid
 
-        async def send_with_id(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                headers = [*message.get("headers", []), (b"x-request-id", rid.encode())]
-                message["headers"] = headers
-                logger.info(
-                    "%s %s %s request_id=%s",
-                    scope["method"],
-                    scope["path"],
-                    message["status"],
-                    rid,
-                )
-            await send(message)
+        # One span per request. It stays open until the response body ends, so a stream's
+        # span is its child and the request span covers the stream's lifetime too.
+        with self._recorder.span(
+            "request", {"request.id": rid, "http.request.method": scope["method"]}
+        ) as span:
 
-        await self.app(scope, receive, send_with_id)
+            async def send_with_id(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    headers = [*message.get("headers", []), (b"x-request-id", rid.encode())]
+                    message["headers"] = headers
+                    span.set_attribute("http.response.status_code", message["status"])
+                    logger.info(
+                        "%s %s %s request_id=%s",
+                        scope["method"],
+                        scope["path"],
+                        message["status"],
+                        rid,
+                    )
+                await send(message)
+
+            await self.app(scope, receive, send_with_id)

@@ -13,7 +13,7 @@ With observability on, the gateway records:
 - Token counts, finish reasons, and time to first token.
 - One span per tool call, with the time between the model's `tool_calls` reply and the tool's result arriving. This includes the tool's own run time and the client's overhead, because the gateway cannot separate them. The attribute is `tool.round_trip_ms`.
 
-Each request is its own trace. Requests from one conversation share a `conversation.id` attribute, so a conversation is a set of traces you can filter together. Traces are never merged across conversations.
+Each request is its own trace. A request with a valid W3C `traceparent` header joins the caller's trace, and its request span is a child of the caller's span. A missing or malformed header starts a new trace. Requests from one conversation share a `conversation.id` attribute, so a conversation is a set of traces you can filter together. Traces are never merged across conversations.
 
 Tool names are always recorded. Arguments and outputs are recorded only if content capture is on.
 

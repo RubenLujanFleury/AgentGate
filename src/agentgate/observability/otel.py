@@ -10,8 +10,11 @@ from contextlib import contextmanager
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import Counter, Histogram, MeterProvider
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from agentgate.observability.recorder import AttributeValue, Span
+
+_PROPAGATOR = TraceContextTextMapPropagator()
 
 
 class _OtelSpan:
@@ -41,9 +44,17 @@ class OtelRecorder:
 
     @contextmanager
     def span(
-        self, name: str, attributes: Mapping[str, AttributeValue] | None = None
+        self,
+        name: str,
+        attributes: Mapping[str, AttributeValue] | None = None,
+        *,
+        traceparent: str | None = None,
     ) -> Iterator[Span]:
-        with self._tracer.start_as_current_span(name, attributes=dict(attributes or {})) as span:
+        # An invalid header extracts to no parent, so the span starts a new trace.
+        context = _PROPAGATOR.extract({"traceparent": traceparent}) if traceparent else None
+        with self._tracer.start_as_current_span(
+            name, context=context, attributes=dict(attributes or {})
+        ) as span:
             yield _OtelSpan(span)
 
     def counter_add(

@@ -42,6 +42,7 @@ def create_app(
     """
 
     app = FastAPI()
+    app.state.recorder = recorder if recorder is not None else NoopRecorder()
 
     @app.get("/health")
     def health() -> dict[str, str]:

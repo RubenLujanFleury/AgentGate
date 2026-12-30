@@ -1,3 +1,10 @@
+# Compose profiles. A service with `profiles: [name]` starts only with `--profile name`.
+# Services without a profile start with plain `docker compose up` (app and db today).
+#
+# Profile `observability` (issues #52, #53, #56 add these services; none exist yet):
+#   OpenTelemetry Collector, Prometheus, Grafana, Tempo, the object store, Redis.
+# Start with: docker compose --profile observability up -d
+# Set OBSERVABILITY=off in .env to run without it. See docs/observability.md.
 services:
   app:
     build: .

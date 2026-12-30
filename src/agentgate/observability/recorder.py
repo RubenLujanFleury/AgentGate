@@ -4,6 +4,7 @@ Gateway and backend code calls only this module. The OpenTelemetry
 implementation is the one place that imports the SDK.
 """
 
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from typing import Protocol
@@ -50,3 +51,16 @@ class NoopRecorder:
         self, name: str, value: float, attributes: Mapping[str, AttributeValue] | None = None
     ) -> None:
         return None
+
+
+def make_recorder(mode: str) -> Recorder:
+    """The recorder for an OBSERVABILITY setting ("on" or "off").
+
+    "off" wires the no-op recorder. "on" also wires the no-op recorder for now, because the
+    OpenTelemetry exporter is not built yet (issue #48). It logs that, so "on" is never silent.
+    """
+    if mode == "on":
+        logging.getLogger("agentgate.observability").warning(
+            "OBSERVABILITY=on, but trace and metric export is not built yet; recording nothing"
+        )
+    return NoopRecorder()

@@ -13,7 +13,7 @@ With observability on, the gateway records:
 - Token counts, finish reasons, and time to first token.
 - One span per tool call, with the time between the model's `tool_calls` reply and the tool's result arriving. This includes the tool's own run time and the client's overhead, because the gateway cannot separate them. The attribute is `tool.round_trip_ms`.
 
-Each request is its own trace. Requests from one conversation share a `conversation.id` attribute, so a conversation is a set of traces you can filter together. Traces are never merged across conversations.
+Each request is its own trace. A request with a valid W3C `traceparent` header joins the caller's trace, and its request span is a child of the caller's span. A missing or malformed header starts a new trace. Requests from one conversation share a `conversation.id` attribute, so a conversation is a set of traces you can filter together. Traces are never merged across conversations.
 
 Tool names are always recorded. Arguments and outputs are recorded only if content capture is on.
 
@@ -21,7 +21,7 @@ Tool names are always recorded. Arguments and outputs are recorded only if conte
 
 The gateway cannot see the client's conversation ID, and the client is not changed. Instead, each reply is fingerprinted from the full message list plus the assistant's reply, using a keyed hash (`TRACE_HASH_KEY`). The next request from the same conversation carries that same history, so it finds the same fingerprint and reuses the conversation ID. A request that matches nothing starts a new conversation.
 
-Only the fingerprint is stored, never the message text. Two conversations with identical histories share an ID for up to `CONVERSATION_IDLE_TTL` (default 24 hours). That is accepted, because identical histories are the same state.
+Only the fingerprint is stored, never the message text. Each reply's fingerprint is kept as its own entry, for up to `CONVERSATION_IDLE_TTL` (default 24 hours), and each entry is used by one request only. Two runs with identical histories each keep their own ID, so they are never merged. But their histories cannot be told apart, so after they fork, their next turns may take each other's ID. Their traces can then group under the wrong run. This is accepted, because identical histories are the same state.
 
 ## Settings
 
@@ -31,11 +31,11 @@ Only the fingerprint is stored, never the message text. Two conversations with i
 | `CONTENT_CAPTURE` | `true`, `false` | `false` | When `true`, prompts, completions, tool arguments, and tool outputs are written to spans. When `false`, only structure is written. Read at startup, so a change needs a restart. | Not built yet |
 | `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Tempo keeps traces in the object store. Set in Tempo's configuration; the key depends on the pinned Tempo version. | Not built yet |
 | `METRICS_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Prometheus keeps metrics. Set as Prometheus's retention flag. | Not built yet |
-| `TRACE_HASH_KEY` | any secret string | required when observability is on | The key for the conversation fingerprints. Keep it secret. Changing it starts new conversation IDs. A missing key with observability on stops the gateway at startup. | Not built yet |
-| `SESSION_STORE` | `memory`, `redis` | `memory` | Where pending tool calls and conversation fingerprints are kept. `memory` works for one gateway. `redis` lets several gateway instances share them and keeps them across a restart. | Not built yet |
-| `REDIS_URL` | a Redis URL | unset | The Redis server, when `SESSION_STORE=redis`. | Not built yet |
+| `TRACE_HASH_KEY` | any secret string | required when observability is on | The key for the conversation fingerprints. Keep it secret. Changing it starts new conversation IDs. A missing key with observability on stops the gateway at startup. | Built (issue #57). The key is checked at startup and keys the fingerprints. |
+| `SESSION_STORE` | `memory`, `redis` | `memory` | Where conversation fingerprints are kept. `memory` works for one gateway. `redis` lets several gateway instances share them and keeps them across a restart. | Built for conversation fingerprints. Pending tool calls are not stored in Redis yet. |
+| `REDIS_URL` | a Redis URL | unset | The Redis server, when `SESSION_STORE=redis`. | Built for conversation fingerprints. |
 | `PENDING_CALL_TTL` | a duration, such as `1h` | `1h` | How long a tool call waits for its result before it is closed as `no_result`. | Not built yet |
-| `CONVERSATION_IDLE_TTL` | a duration, such as `24h` | `24h` | How long a conversation's fingerprint is kept after its last request. | Not built yet |
+| `CONVERSATION_IDLE_TTL` | a duration, such as `24h` | `24h` | How long a conversation's fingerprint is kept after its last request. | Built (issue #57) |
 
 ## Turning observability off
 
@@ -67,13 +67,9 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`), then:
+3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`). Then start the stack with `make observability-up` (monolithic Tempo), or `TEMPO_MODE=distributed make observability-up` for distributed Tempo. See [Trace store](#trace-store-tempo-and-rustfs).
 
-   ```
-   docker compose --profile observability up -d
-   ```
-
-   This adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis.
+   Each command adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis. Without make, pass `--profile observability --profile tempo-monolithic` (or `tempo-distributed`) to `docker compose up -d`.
 
 If the Collector is down while observability is on, telemetry is dropped after a short timeout and requests keep working. A request never fails because telemetry is unavailable.
 
@@ -85,7 +81,7 @@ Grafana also has a panel of per-key usage, read from the ledger.
 
 ## Redis, restarts, and outages
 
-Redis is part of the `observability` profile. Tool-pairing state and conversation fingerprints live there when `SESSION_STORE=redis`.
+Redis is part of the `observability` profile. Conversation fingerprints live there when `SESSION_STORE=redis`. Tool-pairing state is still in memory.
 
 - **Restart of the gateway:** Redis keeps pending calls, so a call still waiting for its result is picked up again.
 - **Redis writes:** Redis saves its data to disk every second, so a Redis restart keeps almost everything.

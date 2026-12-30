@@ -1,8 +1,9 @@
 """Direct OTLP round trip against a running Tempo: write a span, read the trace back.
 
 Skipped unless TEMPO_URL (the OTLP/HTTP base, for example http://127.0.0.1:4318) and
-TEMPO_QUERY_URL (the query API, for example http://127.0.0.1:3200) are set. Start the stack with
-the commands in docs/observability.md first. No model calls are made.
+TEMPO_TEST_QUERY_URL (the query API, for example http://127.0.0.1:3200) are set. These are host
+addresses. They are not the in-network TEMPO_QUERY_URL that the Makefile passes to Compose. Start
+the stack with the commands in docs/observability.md first. No model calls are made.
 """
 
 import os
@@ -15,10 +16,11 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
 TEMPO_URL = os.environ.get("TEMPO_URL")
-TEMPO_QUERY_URL = os.environ.get("TEMPO_QUERY_URL")
+TEMPO_TEST_QUERY_URL = os.environ.get("TEMPO_TEST_QUERY_URL")
 
 pytestmark = pytest.mark.skipif(
-    not (TEMPO_URL and TEMPO_QUERY_URL), reason="set TEMPO_URL and TEMPO_QUERY_URL to run"
+    not (TEMPO_URL and TEMPO_TEST_QUERY_URL),
+    reason="set TEMPO_URL and TEMPO_TEST_QUERY_URL to run",
 )
 
 
@@ -38,7 +40,7 @@ def _write_span(name: str) -> str:
 def _wait_for_trace(trace_id: str, timeout: float = 60.0) -> httpx.Response:
     deadline = time.monotonic() + timeout
     while True:
-        response = httpx.get(f"{TEMPO_QUERY_URL}/api/traces/{trace_id}", timeout=10)
+        response = httpx.get(f"{TEMPO_TEST_QUERY_URL}/api/traces/{trace_id}", timeout=10)
         if response.status_code == 200:
             return response
         if time.monotonic() > deadline:

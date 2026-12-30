@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from agentgate.api.app import create_app
 from agentgate.api.openai import streaming
+from agentgate.api.openai.routes import _ReplyBuilder, _Tap
 from agentgate.api.openai.streaming import chat_completion_sse
 from agentgate.backends.anthropic import AnthropicBackend
 from agentgate.backends.base import Backend
@@ -274,6 +275,39 @@ def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
     assert len(chunks) == 2  # the role chunk and the first text chunk, then nothing
     assert backend.cut_short == 1
     assert ends == [(499, True)]
+
+
+def test_disconnect_before_the_head_events_are_used_up_closes_upstream() -> None:
+    # The caller read two events before the client left, and the writer never reached them.
+    # The upstream stream must still be closed: its generator has not started, so only aclose() on
+    # the stream itself reaches it.
+    backend = FakeBackend(streams=[list(LONG_STREAM)])
+
+    async def gone() -> bool:
+        return True
+
+    async def on_end(
+        status: int, usage: Usage | None, partial: bool, outcome: str | None, failure: str | None
+    ) -> None:
+        pass
+
+    async def run() -> int:
+        events = backend.stream(REQUEST)
+        head = [await anext(events), await anext(events)]
+        out = chat_completion_sse(
+            head,
+            _Tap(events, _ReplyBuilder()),
+            completion_id="chatcmpl-x",
+            model=MODEL,
+            include_usage=False,
+            on_end=on_end,
+            is_disconnected=gone,
+        )
+        [chunk async for chunk in out]
+        # Read while `events` is still referenced: garbage collection would also close it, later.
+        return backend.cut_short
+
+    assert asyncio.run(run()) == 1
 
 
 # --- mid-stream failure ---

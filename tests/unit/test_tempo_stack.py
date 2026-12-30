@@ -192,3 +192,14 @@ def test_make_sets_tempo_addresses_for_each_mode(
     assert result.returncode == 0, result.stderr
     assert f"TEMPO_QUERY_URL={query_url}" in result.stdout, result.stdout
     assert f"TEMPO_OTLP_ENDPOINT={otlp_endpoint}" in result.stdout, result.stdout
+
+
+def test_integration_test_variables_never_share_a_name_with_make_variables() -> None:
+    # TEMPO_QUERY_URL is an in-network address for the Makefile (Compose), but the integration
+    # test needs a host address. The test reads TEMPO_TEST_* names, which the Makefile never sets
+    # or passes to Compose.
+    integration = (ROOT / "tests/integration/test_tempo.py").read_text(encoding="utf8")
+    makefile = (ROOT / "Makefile").read_text(encoding="utf8")
+    assert 'os.environ.get("TEMPO_TEST_QUERY_URL")' in integration
+    assert 'os.environ.get("TEMPO_QUERY_URL")' not in integration
+    assert "TEMPO_TEST_" not in makefile

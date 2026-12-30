@@ -9,6 +9,7 @@ ENV = {
     "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
     "ANTHROPIC_API_KEY": "sk-ant-test",
     "GATEWAY_API_KEY": "gw-test",
+    "TRACE_HASH_KEY": "trace-test-key",
 }
 
 
@@ -20,6 +21,7 @@ def test_builds_settings_from_environment() -> None:
         database_url="postgresql://user:pass@localhost:5432/agentgate",
         anthropic_api_key="sk-ant-test",
         gateway_api_key="gw-test",
+        trace_hash_key="trace-test-key",
     )
 
 
@@ -28,10 +30,31 @@ def test_repr_does_not_show_the_anthropic_key() -> None:
 
     assert "sk-ant-test" not in repr(settings)
     assert "gw-test" not in repr(settings)
+    assert "trace-test-key" not in repr(settings)
+
+
+def test_missing_trace_hash_key_fails_at_startup_when_observability_is_on() -> None:
+    env = {name: value for name, value in ENV.items() if name != "TRACE_HASH_KEY"}
+
+    with pytest.raises(ValueError, match="TRACE_HASH_KEY is required when OBSERVABILITY is on"):
+        load_settings(env)
+
+
+def test_missing_trace_hash_key_is_fine_when_observability_is_off() -> None:
+    env = {name: value for name, value in ENV.items() if name != "TRACE_HASH_KEY"}
+
+    assert load_settings(env | {"OBSERVABILITY": "off"}).trace_hash_key is None
 
 
 @pytest.mark.parametrize(
-    "missing", ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "ANTHROPIC_API_KEY", "GATEWAY_API_KEY"]
+    "missing",
+    [
+        "DATABASE_URL",
+        "AGENTGATE_COMMIT_HASH",
+        "ANTHROPIC_API_KEY",
+        "GATEWAY_API_KEY",
+        "TRACE_HASH_KEY",
+    ],
 )
 def test_missing_variable_raises_and_names_it(missing: str) -> None:
     env = {name: value for name, value in ENV.items() if name != missing}
@@ -198,3 +221,14 @@ def test_observability_rejects_unknown_values_and_names_the_value(value: str) ->
     with pytest.raises(ValueError, match="OBSERVABILITY") as excinfo:
         load_settings(ENV | {"OBSERVABILITY": value})
     assert repr(value) in str(excinfo.value)
+
+
+def test_conversation_idle_ttl_defaults_to_24h_and_parses_a_duration() -> None:
+    assert load_settings(ENV).conversation_idle_ttl_seconds == 86400
+    two_hours = load_settings(ENV | {"CONVERSATION_IDLE_TTL": "2h"})
+    assert two_hours.conversation_idle_ttl_seconds == 7200
+
+
+def test_conversation_idle_ttl_rejects_a_bare_number() -> None:
+    with pytest.raises(ValueError, match="CONVERSATION_IDLE_TTL"):
+        load_settings(ENV | {"CONVERSATION_IDLE_TTL": "3600"})

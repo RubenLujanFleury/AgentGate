@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 BACKEND_NAMES = ("anthropic", "openai_compat")
 SESSION_STORE_NAMES = ("memory", "redis")
+OBSERVABILITY_MODES = ("on", "off")
 DEFAULT_SERVED_MODELS = ("claude-haiku-5-5",)
 
 
@@ -38,6 +39,7 @@ class Settings:
     session_store: str = "memory"
     redis_url: str | None = field(default=None, repr=False)
     pending_call_ttl_seconds: int = 3600
+    observability: str = "on"
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -63,6 +65,11 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if fallback is not None and fallback not in BACKEND_NAMES:
         raise ValueError(
             f"FALLBACK_BACKEND must be one of {', '.join(BACKEND_NAMES)}, got {fallback!r}"
+        )
+    observability = env.get("OBSERVABILITY") or "on"
+    if observability not in OBSERVABILITY_MODES:
+        raise ValueError(
+            f"OBSERVABILITY must be one of {', '.join(OBSERVABILITY_MODES)}, got {observability!r}"
         )
 
     required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY", _key_for(backend)]
@@ -99,6 +106,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         pending_call_ttl_seconds=_parse_duration(
             env.get("PENDING_CALL_TTL") or "1h", "PENDING_CALL_TTL"
         ),
+        observability=observability,
     )
 
 

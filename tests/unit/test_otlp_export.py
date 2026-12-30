@@ -94,6 +94,7 @@ def test_on_exports_the_request_spans_to_the_collector(collector: str) -> None:
 
     assert response.status_code == 200
     assert "/v1/traces" in _Receiver.paths
+    assert "/v1/metrics" in _Receiver.paths
 
 
 def test_off_exports_nothing_for_a_scripted_request(collector: str) -> None:

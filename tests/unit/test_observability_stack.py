@@ -136,3 +136,20 @@ def test_gateway_exposes_no_metrics_endpoint() -> None:
     )
     client = TestClient(create_app(settings, FakeBackend(script=[reply]), served_models=("m",)))
     assert client.get("/metrics").status_code == 404
+
+
+DOCS = ROOT / "docs/observability.md"
+ENV_EXAMPLE = ROOT / ".env.example"
+COLLECTOR_ENDPOINT = "http://otel-collector:4318"
+
+
+def test_the_setup_steps_set_the_collector_endpoint() -> None:
+    text = DOCS.read_text(encoding="utf-8")
+    setup = text.split("## Setting up", 1)[1].split("\n## ", 1)[0]
+    assert f"OTEL_EXPORTER_OTLP_ENDPOINT={COLLECTOR_ENDPOINT}" in setup
+
+
+def test_env_example_points_the_gateway_at_the_collector_on_the_compose_network() -> None:
+    lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+    assert f"OTEL_EXPORTER_OTLP_ENDPOINT={COLLECTOR_ENDPOINT}" in lines
+    assert "localhost" not in " ".join(lines)

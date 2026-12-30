@@ -67,13 +67,24 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`), then:
+3. Start the gateway with observability. In `.env`, set these lines:
+
+   ```
+   OBSERVABILITY=on
+   SESSION_STORE=redis
+   REDIS_URL=redis://redis:6379
+   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+   ```
+
+   Then run:
 
    ```
    docker compose --profile observability up -d
    ```
 
    This adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis.
+
+   Without `OTEL_EXPORTER_OTLP_ENDPOINT`, the gateway logs a warning at startup and records nothing, so the dashboards stay empty.
 
 If the Collector is down while observability is on, telemetry is dropped after a short timeout and requests keep working. A request never fails because telemetry is unavailable.
 

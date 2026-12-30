@@ -4,7 +4,7 @@ The recorder is a fake that keeps every call, so no OpenTelemetry SDK is needed.
 Run: uv run pytest tests/unit/test_gateway_metrics.py -q
 """
 
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
 import pytest
@@ -99,6 +99,20 @@ class CrashingBackend:
 
     async def complete(self, request: Any) -> Response:
         raise RuntimeError("boom")
+
+
+class MidStreamCrashBackend:
+    """Sends one text chunk, then raises a non-BackendError: a bug after the stream opened."""
+
+    name = "crashing-midstream"
+    supports_tools = True
+
+    async def complete(self, request: Any) -> Response:
+        raise RuntimeError("unused")
+
+    async def stream(self, request: Any) -> AsyncGenerator[StreamEvent, None]:
+        yield TextDelta(text="hel")
+        raise RuntimeError("boom after first chunk")
 
 
 def test_successful_request_moves_request_and_token_counters() -> None:
@@ -211,6 +225,34 @@ def test_stream_that_fails_after_its_first_chunk_counts_one_error() -> None:
 
     assert response.status_code == 200
     assert _total(recorder, "gateway.errors", **{"error.type": "BackendError"}) == 1
+
+
+def test_stream_that_times_out_after_its_first_chunk_counts_one_backend_timeout() -> None:
+    recorder = FakeRecorder()
+    stream: list[StreamEvent] = [
+        TextDelta(text="hel"),
+        ErrorEvent(message="upstream timed out", timeout=True),
+    ]
+
+    response = _client(FakeBackend(streams=[stream]), recorder).post(
+        "/v1/chat/completions", json=STREAM_BODY
+    )
+
+    assert response.status_code == 200
+    assert _total(recorder, "gateway.errors") == 1
+    assert _total(recorder, "gateway.errors", **{"error.type": "BackendTimeout"}) == 1
+
+
+def test_unexpected_exception_after_first_chunk_counts_one_internal_error() -> None:
+    recorder = FakeRecorder()
+
+    response = _client(
+        MidStreamCrashBackend(), recorder, raise_server_exceptions=False
+    ).post("/v1/chat/completions", json=STREAM_BODY)
+
+    assert response.status_code == 200
+    assert _total(recorder, "gateway.errors") == 1
+    assert _total(recorder, "gateway.errors", **{"error.type": "internal"}) == 1
 
 
 def test_unexpected_exception_returns_500_and_counts_an_internal_error() -> None:

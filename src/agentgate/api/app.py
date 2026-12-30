@@ -13,6 +13,7 @@ from agentgate.api.openai.routes import openai_router
 from agentgate.backends.base import Backend
 from agentgate.config import Settings
 from agentgate.observability import NoopRecorder, Recorder
+from agentgate.session.conversations import ConversationStore, MemoryConversationStore
 from agentgate.storage.ledger import InMemoryLedger, Ledger
 
 logger = logging.getLogger("agentgate.access")
@@ -25,6 +26,7 @@ def create_app(
     ledger: Ledger | None = None,
     fallback: Backend | None = None,
     recorder: Recorder | None = None,
+    conversations: ConversationStore | None = None,
 ) -> FastAPI:
     """Build the FastAPI app from the given settings and backend.
 
@@ -36,6 +38,8 @@ def create_app(
     - GET /version returns 200 with body {"message": settings.commit_hash}.
     - Every response carries x-request-id, and every request logs one line with it.
     - `recorder` gets the spans for each request (default: no-op). See observability/.
+    - `conversations` keeps the fingerprint -> conversation ID map (default: in memory).
+      Conversation identity needs OBSERVABILITY=on and settings.trace_hash_key (ADR 0012).
 
     Failure modes: mapped to OpenAI error envelopes (api/openai/errors.py).
 
@@ -55,6 +59,8 @@ def create_app(
 
     recorder = recorder if recorder is not None else NoopRecorder()
     backends = (backend,) if fallback is None else (backend, fallback)
+    # Conversation identity runs only with observability on and a key (ADR 0012).
+    identity_key = settings.trace_hash_key if settings.observability == "on" else None
     app.include_router(
         openai_router(
             backends,
@@ -62,6 +68,16 @@ def create_app(
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
             recorder if recorder is not None else NoopRecorder(),
+            hash_key=identity_key.encode() if identity_key else None,
+            conversations=(
+                (
+                    conversations
+                    if conversations is not None
+                    else MemoryConversationStore(ttl=settings.conversation_idle_ttl_seconds)
+                )
+                if identity_key
+                else None
+            ),
         )
     )
     install_openai_error_handlers(app)
@@ -94,6 +110,8 @@ class _RequestIdMiddleware:
         with self._recorder.span(
             "request", {"request.id": rid, "http.request.method": scope["method"]}
         ) as span:
+            # The chat route sets conversation.id on this span.
+            scope["state"]["request_span"] = span
 
             async def send_with_id(message: Message) -> None:
                 if message["type"] == "http.response.start":

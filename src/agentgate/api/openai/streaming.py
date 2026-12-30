@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import ExitStack, suppress
+from typing import Protocol
 
 import anyio
 from starlette.responses import StreamingResponse
@@ -38,6 +39,14 @@ CLIENT_CLOSED = 499
 # How long one send may stay blocked before the client counts as stalled. A send that stays
 # blocked for this long ends the response.
 SEND_STALL_SECONDS = 10.0
+
+
+class EventStream(Protocol):
+    """What the writer reads: a backend stream, or a wrapper whose aclose() closes it."""
+
+    def __anext__(self) -> Awaitable[StreamEvent]: ...
+
+    def aclose(self) -> Awaitable[None]: ...
 
 
 class _SendStalled(Exception):
@@ -87,7 +96,7 @@ class CancellingStreamingResponse(StreamingResponse):
 
 async def chat_completion_sse(
     head: list[StreamEvent],
-    rest: AsyncGenerator[StreamEvent, None],
+    rest: EventStream,
     *,
     completion_id: str,
     model: str,

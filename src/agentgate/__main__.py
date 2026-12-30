@@ -8,13 +8,27 @@ and create_app takes settings and a backend as arguments, so something has to bu
 import logging
 import os
 
+import redis.asyncio
 import uvicorn
 
 from agentgate.api.app import create_app
 from agentgate.backends.registry import build_backend, build_fallback
-from agentgate.config import load_settings
+from agentgate.config import Settings, load_settings
 from agentgate.observability import make_recorder
+from agentgate.session.conversations import (
+    ConversationStore,
+    MemoryConversationStore,
+    RedisConversationStore,
+)
 from agentgate.storage.postgres import PostgresLedger
+
+
+def _conversation_store(settings: Settings) -> ConversationStore:
+    """Redis when SESSION_STORE=redis, so every gateway instance sees the same conversations."""
+    ttl = settings.conversation_idle_ttl_seconds
+    if settings.session_store == "redis" and settings.redis_url is not None:
+        return RedisConversationStore(redis.asyncio.from_url(settings.redis_url), ttl=ttl)
+    return MemoryConversationStore(ttl=ttl)
 
 
 def main() -> None:
@@ -33,6 +47,7 @@ def main() -> None:
         ledger=PostgresLedger(settings.database_url),
         fallback=build_fallback(settings),
         recorder=make_recorder(settings.observability),
+        conversations=_conversation_store(settings),
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")
 

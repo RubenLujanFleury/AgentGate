@@ -16,6 +16,7 @@ BASE = {
     "DATABASE_URL": "postgresql://user:pass@localhost:5432/agentgate",
     "AGENTGATE_COMMIT_HASH": "abc1234",
     "GATEWAY_API_KEY": "gw-test",
+    "TRACE_HASH_KEY": "trace-test-key",
 }
 ANTHROPIC = BASE | {"ANTHROPIC_API_KEY": "sk-ant-test"}
 OPENAI_COMPAT = BASE | {

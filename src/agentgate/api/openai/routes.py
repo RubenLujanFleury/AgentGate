@@ -7,6 +7,7 @@ only the Backend protocol from backends/.
 
 import logging
 import time
+import uuid
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractContextManager
 
@@ -21,11 +22,20 @@ from agentgate.api.openai.streaming import CancellingStreamingResponse, chat_com
 from agentgate.api.openai.translate import to_core_request, to_wire_response
 from agentgate.backends.base import Backend
 from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable, RequestRejected
-from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
+from agentgate.core.stream import (
+    ErrorEvent,
+    StreamEvent,
+    TextDelta,
+    ToolCallArgumentsDelta,
+    ToolCallStart,
+    UsageEvent,
+)
 from agentgate.core.types import Request, Response, Usage
 from agentgate.observability.gateway_metrics import UNKNOWN_MODEL, RequestSample, record_request
 from agentgate.observability.recorder import AttributeValue, NoopRecorder, Recorder, Span
 from agentgate.resilience.retry import Attempts
+from agentgate.session.conversations import ConversationStore
+from agentgate.session.fingerprint import fingerprint
 from agentgate.storage.ledger import Ledger, LedgerRow
 
 logger = logging.getLogger("agentgate.stream")
@@ -42,6 +52,55 @@ def _sum_usage(*usages: Usage | None) -> Usage | None:
     )
 
 
+class _ReplyBuilder:
+    """Rebuilds the assistant message from a stream's events, for the conversation fingerprint."""
+
+    def __init__(self) -> None:
+        self._text: list[str] = []
+        self._calls: dict[int, dict[str, object]] = {}
+
+    def add(self, event: StreamEvent) -> None:
+        if isinstance(event, TextDelta):
+            self._text.append(event.text)
+        elif isinstance(event, ToolCallStart):
+            self._calls[event.index] = {
+                "id": event.id,
+                "type": "function",
+                "function": {"name": event.name, "arguments": ""},
+            }
+        elif isinstance(event, ToolCallArgumentsDelta) and event.index in self._calls:
+            # Bookkeeping only: a stray fragment must not cut the client's stream.
+            function = self._calls[event.index]["function"]
+            assert isinstance(function, dict)
+            function["arguments"] = f"{function['arguments']}{event.arguments}"
+
+    def message(self) -> dict[str, object]:
+        message: dict[str, object] = {"role": "assistant", "content": "".join(self._text)}
+        if self._calls:
+            message["tool_calls"] = [self._calls[index] for index in sorted(self._calls)]
+        return message
+
+
+class _Tap:
+    """Feeds the reply builder from the backend stream.
+
+    This is a class, not a generator: a generator that was never started ignores aclose(), so a
+    client that leaves before the head events are used up would leave the upstream stream open.
+    """
+
+    def __init__(self, events: AsyncGenerator[StreamEvent, None], builder: _ReplyBuilder) -> None:
+        self._events = events
+        self._builder = builder
+
+    async def __anext__(self) -> StreamEvent:
+        event = await anext(self._events)
+        self._builder.add(event)
+        return event
+
+    async def aclose(self) -> None:
+        await self._events.aclose()
+
+
 def _set_reply_attributes(span: Span, reply: Response) -> None:
     span.set_attribute("gen_ai.usage.input_tokens", reply.usage.prompt_tokens)
     span.set_attribute("gen_ai.usage.output_tokens", reply.usage.completion_tokens)
@@ -55,6 +114,8 @@ def openai_router(
     api_key: str,
     ledger: Ledger,
     recorder: Recorder | None = None,
+    hash_key: bytes | None = None,
+    conversations: ConversationStore | None = None,
 ) -> APIRouter:
     recorder = recorder if recorder is not None else NoopRecorder()
     router = APIRouter(dependencies=[Depends(bearer_auth(api_key, recorder))])
@@ -76,6 +137,10 @@ def openai_router(
         upstream_started: float | None = None
         # The exception class name of a failed request, for gateway.errors.
         error_type: str | None = None
+        # Conversation identity (ADR 0012). Stays None when it is off.
+        conversation_id: str | None = None
+        history: list[dict[str, object]] = []
+        reply_builder = _ReplyBuilder()
 
         async def record(
             status: int,
@@ -126,6 +191,41 @@ def openai_router(
                     outcome=outcome,
                 )
             )
+
+        async def claim_conversation(messages: list[dict[str, object]]) -> str:
+            # A request with no assistant message starts a conversation. Otherwise the
+            # fingerprint of its history up to the last assistant message is claimed, so only
+            # the first request that presents it continues the conversation.
+            assert hash_key is not None and conversations is not None
+            last = max(
+                (i for i, m in enumerate(messages) if m["role"] == "assistant"), default=None
+            )
+            if last is not None:
+                try:
+                    claimed = await conversations.claim(fingerprint(hash_key, messages[: last + 1]))
+                    if claimed is not None:
+                        return claimed
+                except Exception:
+                    # Identity is recorded, not served. A store outage starts a new conversation.
+                    logger.exception("conversation lookup failed request_id=%s", request_id)
+            return uuid.uuid4().hex
+
+        async def remember_reply(reply_message: dict[str, object]) -> None:
+            # Only the fingerprint is stored. A store outage must not fail the answer.
+            if hash_key is None or conversations is None or conversation_id is None:
+                return
+            # The reply carries the name of the assistant this conversation is with: the most
+            # recent named assistant message in the request. A client that echoes it matches.
+            named = [m["name"] for m in history if m["role"] == "assistant" and m.get("name")]
+            name = named[-1] if named else None
+            if name is not None:
+                reply_message = {**reply_message, "name": name}
+            try:
+                await conversations.remember(
+                    fingerprint(hash_key, [*history, reply_message]), conversation_id
+                )
+            except Exception:
+                logger.exception("conversation store failed request_id=%s", request_id)
 
         def backend_span(backend: Backend) -> AbstractContextManager[Span]:
             return recorder.span(
@@ -204,6 +304,9 @@ def openai_router(
                 await record(status, usage, body.model, partial, outcome, failure)
             except Exception:
                 logger.exception("ledger write failed for stream request_id=%s", request_id)
+            # A cut reply is not remembered: the client would never send its history back whole.
+            if status == 200 and not partial:
+                await remember_reply(reply_builder.message())
 
         status = 500
         reply: Response | None = None
@@ -214,17 +317,23 @@ def openai_router(
             if body.model not in served_models:
                 raise ModelUnavailable(body.model)
             request = to_core_request(body)
+            if hash_key is not None and conversations is not None:
+                history = [m.model_dump(exclude_none=True) for m in body.messages]
+                conversation_id = await claim_conversation(history)
+                http_request.state.request_span.set_attribute("conversation.id", conversation_id)
             if body.stream:
                 upstream_started = time.perf_counter()
                 events, head = await attempts.run(
                     request, lambda backend: open_stream(backend, request)
                 )
+                for event in head:
+                    reply_builder.add(event)
                 streaming = True
                 completion_id = f"chatcmpl-{request_id}"
                 return CancellingStreamingResponse(
                     chat_completion_sse(
                         head,
-                        events,
+                        _Tap(events, reply_builder),
                         completion_id=completion_id,
                         model=body.model,
                         include_usage=bool(
@@ -241,7 +350,9 @@ def openai_router(
             upstream_started = time.perf_counter()
             reply = await attempts.run(request, lambda backend: complete_once(backend, request))
             status = 200
-            return to_wire_response(reply)
+            wire = to_wire_response(reply)
+            await remember_reply(wire.choices[0].message.model_dump(exclude_none=True))
+            return wire
         except RequestRejected as exc:
             status, error_type = 400, type(exc).__name__
             raise

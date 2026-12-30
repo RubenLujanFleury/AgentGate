@@ -40,6 +40,8 @@ class Settings:
     redis_url: str | None = field(default=None, repr=False)
     pending_call_ttl_seconds: int = 3600
     observability: str = "on"
+    trace_hash_key: str | None = field(default=None, repr=False)
+    conversation_idle_ttl_seconds: int = 86400
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -52,6 +54,9 @@ def load_settings(env: Mapping[str, str]) -> Settings:
 
     FALLBACK_BACKEND (optional) names a second backend, tried when the first keeps failing
     before its first chunk. It needs the same variables as the backend it names.
+
+    TRACE_HASH_KEY is required when OBSERVABILITY is on (the default). It keys the
+    conversation fingerprints (ADR 0012).
 
     Failure modes: raises ValueError naming the variable if a required one is empty, or
     naming the value if BACKEND or FALLBACK_BACKEND is not a known backend.
@@ -71,6 +76,10 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ValueError(
             f"OBSERVABILITY must be one of {', '.join(OBSERVABILITY_MODES)}, got {observability!r}"
         )
+
+    trace_hash_key = env.get("TRACE_HASH_KEY") or None
+    if observability == "on" and trace_hash_key is None:
+        raise ValueError("TRACE_HASH_KEY is required when OBSERVABILITY is on")
 
     required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY", _key_for(backend)]
     if fallback is not None:
@@ -107,6 +116,10 @@ def load_settings(env: Mapping[str, str]) -> Settings:
             env.get("PENDING_CALL_TTL") or "1h", "PENDING_CALL_TTL"
         ),
         observability=observability,
+        trace_hash_key=trace_hash_key,
+        conversation_idle_ttl_seconds=_parse_duration(
+            env.get("CONVERSATION_IDLE_TTL") or "24h", "CONVERSATION_IDLE_TTL"
+        ),
     )
 
 

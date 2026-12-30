@@ -1,0 +1,72 @@
+# Tempo 3.1.2, microservices mode: one process per component, Kafka as the write queue.
+# Each service in compose.yaml sets its own `-target=...` and reads this file.
+# Same RustFS bucket as monolithic.yaml, so blocks written in either mode stay readable.
+# Run with `-config.expand-env=true`. See docs/observability.md.
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+memberlist:
+  abort_if_cluster_join_fails: false
+  bind_port: 7946
+  join_members:
+    - live-store:7946
+    # A second seed lets a restarted live-store rejoin the cluster. Joining only itself left it
+    # out of the ring, and the distributor then failed every write with "InstancesCount <= 0".
+    - distributor:7946
+
+querier:
+  frontend_worker:
+    frontend_address: query-frontend:9095
+
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: ${TRACE_RETENTION}
+
+backend_worker:
+  backend_scheduler_addr: backend-scheduler:9095
+  compaction:
+    block_retention: ${TRACE_RETENTION}
+  ring:
+    kvstore:
+      store: memberlist
+
+storage:
+  trace:
+    backend: s3
+    wal:
+      path: /var/tempo/wal
+    s3:
+      bucket: tempo
+      endpoint: rustfs:9000
+      access_key: ${RUSTFS_ACCESS_KEY}
+      secret_key: ${RUSTFS_SECRET_KEY}
+      insecure: true
+
+ingest:
+  kafka:
+    address: kafka:9092
+    topic: tempo-ingest
+
+block_builder:
+  consume_cycle_duration: 30s
+  assigned_partitions:
+    block-builder-0: [0]
+
+live_store:
+  readiness_target_lag: 5s
+  readiness_max_wait: 5m0s
+
+usage_report:
+  reporting_enabled: false

@@ -1,9 +1,11 @@
 """Settings. Passed into constructors; never read from module-level globals."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 BACKEND_NAMES = ("anthropic", "openai_compat")
+SESSION_STORE_NAMES = ("memory", "redis")
 OBSERVABILITY_MODES = ("on", "off")
 DEFAULT_SERVED_MODELS = ("claude-haiku-5-5",)
 
@@ -34,6 +36,9 @@ class Settings:
     openai_compat_base_url: str | None = None
     openai_compat_api_key: str | None = field(default=None, repr=False)
     fallback_backend: str | None = None
+    session_store: str = "memory"
+    redis_url: str | None = field(default=None, repr=False)
+    pending_call_ttl_seconds: int = 3600
     observability: str = "on"
 
 
@@ -77,6 +82,15 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     served = (env.get("SERVED_MODELS") or "").split(",")
     served_models = tuple(name.strip() for name in served if name.strip()) or DEFAULT_SERVED_MODELS
 
+    session_store = env.get("SESSION_STORE") or "memory"
+    if session_store not in SESSION_STORE_NAMES:
+        raise ValueError(
+            f"SESSION_STORE must be one of {', '.join(SESSION_STORE_NAMES)}, got {session_store!r}"
+        )
+    redis_url = env.get("REDIS_URL") or None
+    if session_store == "redis" and redis_url is None:
+        raise ValueError("REDIS_URL is required when SESSION_STORE is redis")
+
     return Settings(
         commit_hash=env["AGENTGATE_COMMIT_HASH"],
         database_url=env["DATABASE_URL"],
@@ -87,8 +101,24 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         openai_compat_base_url=env.get("OPENAI_COMPAT_BASE_URL") or None,
         openai_compat_api_key=env.get("OPENAI_COMPAT_API_KEY") or None,
         fallback_backend=fallback,
+        session_store=session_store,
+        redis_url=redis_url,
+        pending_call_ttl_seconds=_parse_duration(
+            env.get("PENDING_CALL_TTL") or "1h", "PENDING_CALL_TTL"
+        ),
         observability=observability,
     )
+
+
+def _parse_duration(text: str, name: str) -> int:
+    """Seconds from a duration like 90s, 15m or 1h. A bare number and zero are rejected."""
+    match = re.fullmatch(r"(\d+)([smh])", text)
+    if match is None:
+        raise ValueError(f"{name} must look like 90s, 15m or 1h, got {text!r}")
+    seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    if seconds <= 0:
+        raise ValueError(f"{name} must be greater than zero, got {text!r}")
+    return seconds
 
 
 def _key_for(backend: str) -> str:

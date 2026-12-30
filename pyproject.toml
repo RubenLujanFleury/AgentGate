@@ -10,11 +10,13 @@ dependencies = [
     "opentelemetry-sdk>=1.46.2",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic",
+    "redis>=8.2.1",
     "uvicorn",
 ]
 
 [dependency-groups]
 dev = [
+    "fakeredis>=2.42.1",
     "import-linter",
     "langchain>=1.7.1",
     "langchain-openai>=1.8.11",

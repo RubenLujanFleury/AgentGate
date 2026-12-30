@@ -250,7 +250,9 @@ def test_is_disconnected_stops_the_stream_and_cancels_upstream() -> None:
         checks += 1
         return checks > 1
 
-    async def on_end(status: int, usage: Usage | None, partial: bool, outcome: str | None) -> None:
+    async def on_end(
+        status: int, usage: Usage | None, partial: bool, outcome: str | None, failure: str | None
+    ) -> None:
         ends.append((status, partial))
 
     async def run() -> list[str]:

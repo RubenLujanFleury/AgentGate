@@ -158,3 +158,37 @@ def test_make_observability_up_reads_tempo_mode_from_env_file(
     )
     assert result.returncode == 0, result.stderr
     assert f"--profile {expected_profile}" in result.stdout, result.stdout
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize(
+    ("tempo_mode", "query_url", "otlp_endpoint"),
+    [
+        ("distributed", "http://query-frontend:3200", "distributor:4318"),
+        ("monolithic", "http://tempo:3200", "tempo:4318"),
+    ],
+)
+def test_make_sets_tempo_addresses_for_each_mode(
+    tmp_path: Path, tempo_mode: str, query_url: str, otlp_endpoint: str
+) -> None:
+    # Grafana reads TEMPO_QUERY_URL and the Collector reads TEMPO_OTLP_ENDPOINT. Each mode names
+    # different services, so the Makefile sets both. `make -n` only prints the command. The .env
+    # lives in tmp_path, so the real .env is never read.
+    shutil.copy(ROOT / "Makefile", tmp_path / "Makefile")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("TEMPO_MODE", "TEMPO_QUERY_URL", "TEMPO_OTLP_ENDPOINT")
+    }
+    env["TEMPO_MODE"] = tempo_mode
+    result = subprocess.run(
+        ["make", "-n", "observability-up"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"TEMPO_QUERY_URL={query_url}" in result.stdout, result.stdout
+    assert f"TEMPO_OTLP_ENDPOINT={otlp_endpoint}" in result.stdout, result.stdout

@@ -115,7 +115,16 @@ docker compose --profile observability --profile tempo-monolithic up -d
 docker compose --profile observability --profile tempo-distributed up -d
 ```
 
-Tempo's OTLP receiver is on `127.0.0.1:4318` and its query API on `127.0.0.1:3200`, in both modes. RustFS is not published to the host.
+Tempo's OTLP receiver is on `127.0.0.1:4318` and its query API on `127.0.0.1:3200` on the host, in both modes. RustFS is not published to the host.
+
+Consumers on the Compose network (Grafana's Tempo datasource and the Collector's trace exporter) use different service names in each mode. `make observability-up` sets them for you:
+
+| Mode | Query address (`TEMPO_QUERY_URL`, for Grafana) | OTLP address (`TEMPO_OTLP_ENDPOINT`, for the Collector) |
+|---|---|---|
+| `monolithic` (default) | `http://tempo:3200` | `tempo:4318` |
+| `distributed` | `http://query-frontend:3200` | `distributor:4318` |
+
+Without make, set both variables to the values for your mode in the same command as `docker compose`.
 
 ### Switching modes
 

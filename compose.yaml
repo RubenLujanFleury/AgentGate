@@ -80,6 +80,11 @@ services:
     depends_on:
       - rustfs
 
+  # Tempo addresses for consumers (Grafana's Tempo datasource and the Collector's trace exporter).
+  # `make observability-up` sets TEMPO_QUERY_URL and TEMPO_OTLP_ENDPOINT per mode: monolithic
+  # tempo:3200 and tempo:4318, distributed query-frontend:3200 and distributor:4318. The consumers
+  # use ${TEMPO_QUERY_URL:-http://tempo:3200} and ${TEMPO_OTLP_ENDPOINT:-tempo:4318}, and land with #68.
+
   # Monolithic Tempo: one process, `-target=all`, no Kafka. OTLP on 127.0.0.1:4318, query on 3200.
   tempo:
     image: grafana/tempo:3.1.2

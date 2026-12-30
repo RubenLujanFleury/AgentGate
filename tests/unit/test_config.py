@@ -159,5 +159,6 @@ def test_blank_observability_means_the_default() -> None:
 
 @pytest.mark.parametrize("value", ["maybe", "true", "OFF"])
 def test_observability_rejects_unknown_values_and_names_the_value(value: str) -> None:
-    with pytest.raises(ValueError, match="OBSERVABILITY"):
+    with pytest.raises(ValueError, match="OBSERVABILITY") as excinfo:
         load_settings(ENV | {"OBSERVABILITY": value})
+    assert repr(value) in str(excinfo.value)

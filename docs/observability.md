@@ -39,7 +39,7 @@ Only the fingerprint is stored, never the message text. Two conversations with i
 
 ## Turning observability off
 
-Set `OBSERVABILITY=off` in `.env` and restart. With `off`, the gateway wires the no-op recorder, starts no exporter, and keeps no tool-pairing or conversation state. Requests still succeed, and no spans or metrics leave the process.
+Set `OBSERVABILITY=off` in `.env`, then run `docker compose up -d`. Compose reads `.env` only when it creates a container, so `docker compose restart` does not pick up the change. With `off`, the gateway wires the no-op recorder, starts no exporter, and keeps no tool-pairing or conversation state. Requests still succeed, and no spans or metrics leave the process.
 
 With `OBSERVABILITY=on` (the default), the gateway logs a warning at startup that export is not built yet, and records nothing. Real export to the Collector arrives with issue #48. Any other value stops the gateway at startup and names the bad value.
 

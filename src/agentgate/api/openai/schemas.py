@@ -34,6 +34,7 @@ class Message(_Wire):
     content: str | list[TextContentPart] | None = None
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
+    name: str | None = None
 
 
 class AssistantMessage(_Wire):

@@ -31,11 +31,11 @@ Only the fingerprint is stored, never the message text. Two conversations with i
 | `CONTENT_CAPTURE` | `true`, `false` | `false` | When `true`, prompts, completions, tool arguments, and tool outputs are written to spans. When `false`, only structure is written. Read at startup, so a change needs a restart. | Not built yet |
 | `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Tempo keeps traces in the object store. Set in Tempo's configuration; the key depends on the pinned Tempo version. | Not built yet |
 | `METRICS_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Prometheus keeps metrics. Set as Prometheus's retention flag. | Not built yet |
-| `TRACE_HASH_KEY` | any secret string | required when observability is on | The key for the conversation fingerprints. Keep it secret. Changing it starts new conversation IDs. A missing key with observability on stops the gateway at startup. | Not built yet |
+| `TRACE_HASH_KEY` | any secret string | required when observability is on | The key for the conversation fingerprints. Keep it secret. Changing it starts new conversation IDs. A missing key with observability on stops the gateway at startup. | Built (issue #57). The key is checked at startup and keys the fingerprints. |
 | `SESSION_STORE` | `memory`, `redis` | `memory` | Where pending tool calls and conversation fingerprints are kept. `memory` works for one gateway. `redis` lets several gateway instances share them and keeps them across a restart. | Not built yet |
 | `REDIS_URL` | a Redis URL | unset | The Redis server, when `SESSION_STORE=redis`. | Not built yet |
 | `PENDING_CALL_TTL` | a duration, such as `1h` | `1h` | How long a tool call waits for its result before it is closed as `no_result`. | Not built yet |
-| `CONVERSATION_IDLE_TTL` | a duration, such as `24h` | `24h` | How long a conversation's fingerprint is kept after its last request. | Not built yet |
+| `CONVERSATION_IDLE_TTL` | a duration, such as `24h` | `24h` | How long a conversation's fingerprint is kept after its last request. | Built (issue #57) |
 
 ## Turning observability off
 

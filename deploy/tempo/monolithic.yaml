@@ -1,0 +1,43 @@
+# Tempo 3.1.2, monolithic mode (`-target=all`): one process, no Kafka.
+# Traces go to RustFS (the same bucket as distributed mode). Run with
+# `-config.expand-env=true`, so the variables referenced below come from the environment.
+# Tempo expands plain ${NAME} only, and it also expands comments, so no default syntax here.
+# See docs/observability.md.
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+storage:
+  trace:
+    backend: s3
+    wal:
+      path: /var/tempo/wal
+    s3:
+      bucket: tempo
+      endpoint: rustfs:9000
+      access_key: ${RUSTFS_ACCESS_KEY}
+      secret_key: ${RUSTFS_SECRET_KEY}
+      insecure: true
+
+# Retention: the scheduler and worker run in this process. Deleted blocks are removed from RustFS.
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: ${TRACE_RETENTION}
+
+backend_worker:
+  compaction:
+    block_retention: ${TRACE_RETENTION}
+
+usage_report:
+  reporting_enabled: false

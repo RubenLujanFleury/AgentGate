@@ -49,8 +49,10 @@ def _store(backend: str, clock: FakeClock) -> ConversationStore:
     if backend == "redis-live":
         # A unique namespace per test, so runs against a shared server never see each other's keys.
         client = redis.asyncio.from_url(os.environ["REDIS_URL"])
-        return RedisConversationStore(client, namespace=f"live-{uuid4().hex}", ttl=TTL)
-    return RedisConversationStore(fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer()), ttl=TTL)
+        return RedisConversationStore(client, namespace=f"live-{uuid4().hex}", ttl=TTL, clock=clock)
+    return RedisConversationStore(
+        fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer()), ttl=TTL, clock=clock
+    )
 
 
 def _run(scenario: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
@@ -117,6 +119,59 @@ def test_parallel_claims_take_each_entry_once(backend: str) -> None:
     assert results.count(None) == 18
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_expired_entry_is_not_claimable(backend: str) -> None:
+    clock = FakeClock()
+
+    async def scenario() -> str | None:
+        store = _store(backend, clock)
+        await store.remember("fp-1", "conv-a")
+        clock.now += TTL
+        return await store.claim("fp-1")
+
+    assert _run(scenario) is None
+
+
+def test_redis_store_keeps_only_live_entries_after_repeated_saves() -> None:
+    # One reply every 10 minutes for 6 hours with a 1 hour TTL: only the last 6 are still live.
+    async def scenario() -> int:
+        clock = FakeClock()
+        client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())
+        store = RedisConversationStore(client, namespace="t", ttl=TTL, clock=clock)
+        for _ in range(36):
+            await store.remember("fp-1", "conv")
+            clock.now += 600
+        return await client.zcard(store._key("fp-1"))
+
+    assert _run(scenario) == 6
+
+
+def test_memory_store_does_not_sweep_again_inside_the_interval() -> None:
+    clock = FakeClock()
+    store = MemoryConversationStore(ttl=10, clock=clock)
+
+    async def scenario() -> None:
+        await store.remember("fp-a", "conv-a")
+        clock.now += 20  # fp-a has expired, but the sweep ran less than a minute ago
+        await store.remember("fp-b", "conv-b")
+
+    _run(scenario)
+
+    assert "fp-a" in store._entries
+
+
+def test_memory_store_never_claims_an_expired_entry_even_without_a_sweep() -> None:
+    clock = FakeClock()
+    store = MemoryConversationStore(ttl=10, clock=clock)
+
+    async def scenario() -> str | None:
+        await store.remember("fp-a", "conv-a")
+        clock.now += 20
+        return await store.claim("fp-a")
+
+    assert _run(scenario) is None
+
+
 def test_memory_store_drops_expired_entries_when_it_remembers_another() -> None:
     clock = FakeClock()
     store = MemoryConversationStore(ttl=TTL, clock=clock)
@@ -149,10 +204,10 @@ def test_redis_store_keeps_the_fingerprint_in_the_key_with_a_ttl() -> None:
         store = RedisConversationStore(client, namespace="t", ttl=TTL)
         await store.remember("fp-1", "conv-a")
         keys = await client.keys("*")
-        return keys, await client.pttl(keys[0]), await client.lrange(keys[0], 0, -1)
+        return keys, await client.pttl(keys[0]), await client.zrange(keys[0], 0, -1)
 
-    keys, ttl_ms, values = _run(scenario)
+    keys, ttl_ms, members = _run(scenario)
 
     assert len(keys) == 1 and b"fp-1" in keys[0]
     assert 0 < ttl_ms <= TTL * 1000
-    assert values == [b"conv-a"]
+    assert [member.split(b"|", 1)[1] for member in members] == [b"conv-a"]

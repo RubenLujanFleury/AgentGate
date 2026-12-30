@@ -28,7 +28,7 @@ Text is normalized before use: Unicode NFC, and leading and trailing whitespace 
 
 **Lookup.** The lookup key is the fingerprint of the request's messages up to and including its last assistant message. A request with no assistant message does no lookup and always starts a new conversation. So two fresh runs never share an ID.
 
-**Single claim.** Each stored reply is one entry in a list under its fingerprint. A claim takes one entry and removes it, in one atomic operation (`RPOP` on a per-fingerprint list in Redis; a pop in the memory store). Two requests never get the same entry. Two runs that produce the same fingerprint each keep their own entry and their own conversation ID. A claim never merges runs. The continuing reply stores a new entry, so the next turn of the run that claimed still matches.
+**Single claim.** Each stored reply is one entry under its fingerprint, claimable until its own expiry (`CONVERSATION_IDLE_TTL`). A claim takes one live entry and removes it, in one atomic operation (`ZPOPMIN` on a per-fingerprint sorted set scored by expiry in Redis, after expired entries are removed; a pop in the memory store). Two requests never get the same entry. Two runs that produce the same fingerprint each keep their own entry and their own conversation ID. A claim never merges runs. The continuing reply stores a new entry, so the next turn of the run that claimed still matches.
 
 **Implementation.** Python first. A Rust port is possible later if profiling shows the hashing costs too much. The canonical rules and the test fixtures are the contract, so a port must pass the same fixtures.
 

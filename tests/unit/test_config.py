@@ -143,3 +143,22 @@ def test_fallback_backend_must_be_a_known_backend() -> None:
 def test_fallback_backend_needs_its_own_settings() -> None:
     with pytest.raises(ValueError, match="OPENAI_COMPAT_BASE_URL"):
         load_settings(ENV | {"FALLBACK_BACKEND": "openai_compat"})
+
+
+def test_observability_defaults_to_on() -> None:
+    assert load_settings(ENV).observability == "on"
+
+
+def test_observability_off_is_read() -> None:
+    assert load_settings(ENV | {"OBSERVABILITY": "off"}).observability == "off"
+
+
+def test_blank_observability_means_the_default() -> None:
+    assert load_settings(ENV | {"OBSERVABILITY": ""}).observability == "on"
+
+
+@pytest.mark.parametrize("value", ["maybe", "true", "OFF"])
+def test_observability_rejects_unknown_values_and_names_the_value(value: str) -> None:
+    with pytest.raises(ValueError, match="OBSERVABILITY") as excinfo:
+        load_settings(ENV | {"OBSERVABILITY": value})
+    assert repr(value) in str(excinfo.value)

@@ -27,7 +27,7 @@ Only the fingerprint is stored, never the message text. Two conversations with i
 
 | Setting | Values | Default | What it does | Status |
 |---|---|---|---|---|
-| `OBSERVABILITY` | `on`, `off` | `on` | `off` turns off tracing and metrics. The gateway exports nothing and keeps no tool-pairing state. | Not built yet |
+| `OBSERVABILITY` | `on`, `off` | `on` | `off` turns off tracing and metrics. The gateway exports nothing and keeps no tool-pairing state. | `off` is built. `on` records nothing until the OpenTelemetry exporter lands (issue #48). |
 | `CONTENT_CAPTURE` | `true`, `false` | `false` | When `true`, prompts, completions, tool arguments, and tool outputs are written to spans. When `false`, only structure is written. Read at startup, so a change needs a restart. | Not built yet |
 | `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Tempo keeps traces in the object store. Set in Tempo's configuration; the key depends on the pinned Tempo version. | Not built yet |
 | `METRICS_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Prometheus keeps metrics. Set as Prometheus's retention flag. | Not built yet |
@@ -36,6 +36,14 @@ Only the fingerprint is stored, never the message text. Two conversations with i
 | `REDIS_URL` | a Redis URL | unset | The Redis server, when `SESSION_STORE=redis`. | Not built yet |
 | `PENDING_CALL_TTL` | a duration, such as `1h` | `1h` | How long a tool call waits for its result before it is closed as `no_result`. | Not built yet |
 | `CONVERSATION_IDLE_TTL` | a duration, such as `24h` | `24h` | How long a conversation's fingerprint is kept after its last request. | Not built yet |
+
+## Turning observability off
+
+Set `OBSERVABILITY=off` in `.env`, then run `docker compose up -d`. Compose reads `.env` only when it creates a container, so `docker compose restart` does not pick up the change. With `off`, the gateway wires the no-op recorder, starts no exporter, and keeps no tool-pairing or conversation state. Requests still succeed, and no spans or metrics leave the process.
+
+With `OBSERVABILITY=on` (the default), the gateway logs a warning at startup that export is not built yet, and records nothing. Real export to the Collector arrives with issue #48. Any other value stops the gateway at startup and names the bad value.
+
+Use `off` for local projects that do not run the observability profile. You do not need the Collector, Grafana, or Redis for the gateway to run.
 
 ## Content capture
 

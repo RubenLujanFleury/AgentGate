@@ -8,6 +8,7 @@ from agentgate.api.app import create_app
 from agentgate.config import Settings
 from agentgate.core.stream import StreamEvent
 from agentgate.core.types import Request, Response
+from agentgate.observability import NoopRecorder
 
 SETTINGS = Settings(
     commit_hash="abc1234",
@@ -46,3 +47,11 @@ def test_version_returns_commit_hash() -> None:
 
     assert response.status_code == 200
     assert "abc1234" in response.text
+
+
+def test_create_app_keeps_the_recorder_on_app_state() -> None:
+    recorder = NoopRecorder()
+
+    app = create_app(SETTINGS, _UnusedBackend(), recorder=recorder)
+
+    assert app.state.recorder is recorder

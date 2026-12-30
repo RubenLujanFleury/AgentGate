@@ -1,6 +1,10 @@
 """Specs for the telemetry recorder interface and its no-op implementation."""
 
-from agentgate.observability import NoopRecorder, Recorder, Span
+import logging
+
+import pytest
+
+from agentgate.observability import NoopRecorder, Recorder, Span, make_recorder
 
 
 def test_noop_recorder_is_a_recorder() -> None:
@@ -39,3 +43,21 @@ def test_noop_recorder_accepts_metrics() -> None:
     recorder.counter_add("requests_total", 1, {"outcome": "ok"})
     recorder.histogram_record("time_to_first_token_ms", 41.5, {"model": "fake"})
     recorder.counter_add("requests_total")
+
+
+def test_make_recorder_off_returns_the_noop_recorder(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        recorder = make_recorder("off")
+
+    assert isinstance(recorder, NoopRecorder)
+    assert caplog.text == ""
+
+
+def test_make_recorder_on_warns_that_export_is_not_built_yet(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        recorder = make_recorder("on")
+
+    assert isinstance(recorder, NoopRecorder)
+    assert "OBSERVABILITY=on" in caplog.text

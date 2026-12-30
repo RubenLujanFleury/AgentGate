@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 BACKEND_NAMES = ("anthropic", "openai_compat")
+OBSERVABILITY_MODES = ("on", "off")
 DEFAULT_SERVED_MODELS = ("claude-haiku-5-5",)
 
 
@@ -33,6 +34,7 @@ class Settings:
     openai_compat_base_url: str | None = None
     openai_compat_api_key: str | None = field(default=None, repr=False)
     fallback_backend: str | None = None
+    observability: str = "on"
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -59,6 +61,11 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ValueError(
             f"FALLBACK_BACKEND must be one of {', '.join(BACKEND_NAMES)}, got {fallback!r}"
         )
+    observability = env.get("OBSERVABILITY") or "on"
+    if observability not in OBSERVABILITY_MODES:
+        raise ValueError(
+            f"OBSERVABILITY must be one of {', '.join(OBSERVABILITY_MODES)}, got {observability!r}"
+        )
 
     required = ["DATABASE_URL", "AGENTGATE_COMMIT_HASH", "GATEWAY_API_KEY", _key_for(backend)]
     if fallback is not None:
@@ -80,6 +87,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         openai_compat_base_url=env.get("OPENAI_COMPAT_BASE_URL") or None,
         openai_compat_api_key=env.get("OPENAI_COMPAT_API_KEY") or None,
         fallback_backend=fallback,
+        observability=observability,
     )
 
 

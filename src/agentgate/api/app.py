@@ -12,7 +12,7 @@ from agentgate.api.openai.errors import install_openai_error_handlers
 from agentgate.api.openai.routes import openai_router
 from agentgate.backends.base import Backend
 from agentgate.config import Settings
-from agentgate.observability.recorder import NoopRecorder, Recorder
+from agentgate.observability import NoopRecorder, Recorder
 from agentgate.storage.ledger import InMemoryLedger, Ledger
 
 logger = logging.getLogger("agentgate.access")
@@ -43,6 +43,7 @@ def create_app(
     """
 
     app = FastAPI()
+    app.state.recorder = recorder if recorder is not None else NoopRecorder()
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -60,7 +61,7 @@ def create_app(
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
-            recorder,
+            recorder if recorder is not None else NoopRecorder(),
         )
     )
     install_openai_error_handlers(app)

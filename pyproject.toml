@@ -6,6 +6,8 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "httpx",
+    "opentelemetry-exporter-otlp>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic",
     "uvicorn",
@@ -91,3 +93,4 @@ name = "only the OpenTelemetry recorder imports the SDK"
 type = "forbidden"
 source_modules = ["agentgate"]
 forbidden_modules = ["opentelemetry"]
+ignore_imports = ["agentgate.observability.otel -> opentelemetry"]

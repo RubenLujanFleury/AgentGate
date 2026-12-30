@@ -27,7 +27,7 @@ Only the fingerprint is stored, never the message text. Each reply's fingerprint
 
 | Setting | Values | Default | What it does | Status |
 |---|---|---|---|---|
-| `OBSERVABILITY` | `on`, `off` | `on` | `off` turns off tracing and metrics. The gateway exports nothing and keeps no tool-pairing state. | `off` is built. `on` records nothing until the OpenTelemetry exporter lands (issue #48). |
+| `OBSERVABILITY` | `on`, `off` | `on` | `off` turns off tracing and metrics. The gateway exports nothing and keeps no tool-pairing state. `on` exports to the Collector when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. | `off` is built. `on` with an endpoint exports spans and metrics (issue #52). Without an endpoint it records nothing and logs a warning. |
 | `CONTENT_CAPTURE` | `true`, `false` | `false` | When `true`, prompts, completions, tool arguments, and tool outputs are written to spans. When `false`, only structure is written. Read at startup, so a change needs a restart. | Not built yet |
 | `TRACE_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Tempo keeps traces in the object store. Set in Tempo's configuration; the key depends on the pinned Tempo version. | Not built yet |
 | `METRICS_RETENTION` | a duration, such as `168h` | `168h` (7 days) | How long Prometheus keeps metrics. Set as Prometheus's retention flag. | Not built yet |
@@ -41,7 +41,7 @@ Only the fingerprint is stored, never the message text. Each reply's fingerprint
 
 Set `OBSERVABILITY=off` in `.env`, then run `docker compose up -d`. Compose reads `.env` only when it creates a container, so `docker compose restart` does not pick up the change. With `off`, the gateway wires the no-op recorder, starts no exporter, and keeps no tool-pairing or conversation state. Requests still succeed, and no spans or metrics leave the process.
 
-With `OBSERVABILITY=on` (the default), the gateway logs a warning at startup that export is not built yet, and records nothing. Real export to the Collector arrives with issue #48. Any other value stops the gateway at startup and names the bad value.
+With `OBSERVABILITY=on` (the default) and `OTEL_EXPORTER_OTLP_ENDPOINT` unset, the gateway logs a warning at startup and records nothing. With the endpoint set, spans and metrics go to the Collector over OTLP/HTTP. A failed export is logged and does not fail the request. Any other value stops the gateway at startup and names the bad value.
 
 Use `off` for local projects that do not run the observability profile. You do not need the Collector, Grafana, or Redis for the gateway to run.
 
@@ -67,9 +67,11 @@ To turn it on, set `CONTENT_CAPTURE=true` in `.env` and restart the gateway with
 
    This runs the gateway and Postgres only. Tool spans are not recorded. Requests still succeed.
 
-3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`). Then start the stack with `make observability-up` (monolithic Tempo), or `TEMPO_MODE=distributed make observability-up` for distributed Tempo. See [Trace store](#trace-store-tempo-and-rustfs).
+3. Start the gateway with observability. In `.env`, set `OBSERVABILITY=on`, `SESSION_STORE=redis`, and `REDIS_URL` to the Redis service (`redis://redis:6379`). Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` too. Then start the stack with `make observability-up` (monolithic Tempo), or `TEMPO_MODE=distributed make observability-up` for distributed Tempo. See [Trace store](#trace-store-tempo-and-rustfs).
 
    Each command adds the Collector, Prometheus, Grafana, Tempo, the object store, and Redis. Without make, pass `--profile observability --profile tempo-monolithic` (or `tempo-distributed`) to `docker compose up -d`.
+
+   Without `OTEL_EXPORTER_OTLP_ENDPOINT`, the gateway logs a warning at startup and records nothing, so the dashboards stay empty.
 
 If the Collector is down while observability is on, telemetry is dropped after a short timeout and requests keep working. A request never fails because telemetry is unavailable.
 

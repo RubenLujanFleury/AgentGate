@@ -46,7 +46,7 @@ def main() -> None:
         served_models=settings.served_models,
         ledger=PostgresLedger(settings.database_url),
         fallback=build_fallback(settings),
-        recorder=make_recorder(settings.observability),
+        recorder=make_recorder(settings.observability, settings.otel_endpoint),
         conversations=_conversation_store(settings),
     )
     uvicorn.run(app, port=8000, host="0.0.0.0", log_level="info")

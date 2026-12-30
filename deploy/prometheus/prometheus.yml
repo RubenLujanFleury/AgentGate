@@ -1,0 +1,9 @@
+# Prometheus. Metrics arrive by remote write from the Collector (the server runs with
+# --web.enable-remote-write-receiver, see compose.yaml), so nothing is scraped from the gateway.
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

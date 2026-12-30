@@ -1,8 +1,8 @@
 # Compose profiles. A service with `profiles: [name]` starts only with `--profile name`.
 # Services without a profile start with plain `docker compose up` (app and db today).
 #
-# Profile `observability`: the object store (RustFS) and its bucket init. Issue #52 adds the
-# Collector, Prometheus, and Grafana. Issue #56 adds Redis.
+# Profile `observability`: OpenTelemetry Collector, Prometheus, Grafana, Redis (issue #52),
+# and the object store (RustFS) with its bucket init. Redis is issue #56.
 # Tempo has two modes, each its own profile. Use the command for your mode from
 # docs/observability.md, or `make observability-up TEMPO_MODE=monolithic|distributed`:
 #   monolithic (default): --profile observability --profile tempo-monolithic
@@ -45,6 +45,58 @@ services:
     volumes:
       - ollama:/root/.ollama
 
+  # OpenTelemetry Collector: the gateway sends OTLP to otel-collector:4318 on the Compose network.
+  # Not published to the host, so a gateway run on the host cannot reach it without a port mapping.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    profiles: ["observability"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      # Collector config expands ${VAR} only, so the default is set here. `make observability-up` sets it by TEMPO_MODE.
+      TEMPO_OTLP_ENDPOINT: ${TEMPO_OTLP_ENDPOINT:-tempo:4318}
+    volumes:
+      - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - prometheus
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=168h  # METRICS_RETENTION
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  # Dashboards are provisioned from deploy/grafana. Admin password: GRAFANA_ADMIN_PASSWORD in .env.
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Provisioning expands ${VAR} only, so the default is set here. `make observability-up` sets it by TEMPO_MODE.
+      TEMPO_QUERY_URL: ${TEMPO_QUERY_URL:-http://tempo:3200}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  # Session store for SESSION_STORE=redis. Append-only, fsync every second, data in a named volume.
+  redis:
+    image: redis:8.2.13
+    profiles: ["observability"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
   # Object store for Tempo blocks. S3 API on 9000 inside the network; not published to the host.
   # The credentials default to test values. Set RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in .env
   # to replace them. Tempo reads the same variables (RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY).
@@ -83,7 +135,7 @@ services:
   # Tempo addresses for consumers (Grafana's Tempo datasource and the Collector's trace exporter).
   # `make observability-up` sets TEMPO_QUERY_URL and TEMPO_OTLP_ENDPOINT per mode: monolithic
   # tempo:3200 and tempo:4318, distributed query-frontend:3200 and distributor:4318. The consumers
-  # use ${TEMPO_QUERY_URL:-http://tempo:3200} and ${TEMPO_OTLP_ENDPOINT:-tempo:4318}, and land with #68.
+  # use ${TEMPO_QUERY_URL:-http://tempo:3200} and ${TEMPO_OTLP_ENDPOINT:-tempo:4318}.
 
   # Monolithic Tempo: one process, `-target=all`, no Kafka. OTLP on 127.0.0.1:4318, query on 3200.
   tempo:
@@ -225,6 +277,9 @@ services:
 volumes:
   pgdata:
   ollama:
+  prometheus-data:
+  grafana-data:
+  redis-data:
   rustfs-data:
   tempo-data:
   live-store-data:

@@ -223,6 +223,12 @@ def test_observability_rejects_unknown_values_and_names_the_value(value: str) ->
     assert repr(value) in str(excinfo.value)
 
 
+def test_otlp_endpoint_is_read_and_defaults_to_none() -> None:
+    assert load_settings(ENV).otel_endpoint is None
+    endpoint = "http://otel-collector:4318"
+    assert load_settings(ENV | {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint}).otel_endpoint == endpoint
+
+
 def test_conversation_idle_ttl_defaults_to_24h_and_parses_a_duration() -> None:
     assert load_settings(ENV).conversation_idle_ttl_seconds == 86400
     two_hours = load_settings(ENV | {"CONVERSATION_IDLE_TTL": "2h"})

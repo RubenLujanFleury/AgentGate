@@ -4,19 +4,65 @@ This is the only module that imports opentelemetry. Spans nest through the SDK's
 context, so a span opened inside another one becomes its child.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 
 from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.metrics import Counter, Histogram, MeterProvider
+from opentelemetry.sdk.metrics import MeterProvider as SdkMeterProvider
+from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from agentgate.observability.gateway_metrics import LATENCY, TIME_TO_FIRST_TOKEN
 from agentgate.observability.recorder import AttributeValue, Span
 
 DEFAULT_SERVICE_NAME = "agentgate"
 _PROPAGATOR = TraceContextTextMapPropagator()
+
+
+# Explicit bucket bounds in ms. The SDK default stops at 10 s, so slow LLM requests would all
+# land in +Inf and the p95 panels would cap at 10 s.
+LATENCY_BUCKETS_MS = [100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000, 120000, 300000]
+TTFT_BUCKETS_MS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000]
+
+
+def build_meter_provider(
+    readers: Sequence[MetricReader], resource: Resource | None = None
+) -> SdkMeterProvider:
+    views = [
+        View(
+            instrument_name=LATENCY,
+            aggregation=ExplicitBucketHistogramAggregation(LATENCY_BUCKETS_MS),
+        ),
+        View(
+            instrument_name=TIME_TO_FIRST_TOKEN,
+            aggregation=ExplicitBucketHistogramAggregation(TTFT_BUCKETS_MS),
+        ),
+    ]
+    return SdkMeterProvider(metric_readers=list(readers), views=views, resource=resource)
+
+
+def otlp_recorder(endpoint: str) -> tuple["OtelRecorder", TracerProvider, SdkMeterProvider]:
+    """A recorder whose spans and metrics go over OTLP/HTTP to the Collector at `endpoint`.
+
+    Export runs on background threads, so a failed export is logged by the SDK and never
+    reaches the request. Returns the providers too, so a caller can flush them.
+    """
+    base = endpoint.rstrip("/")
+    resource = build_resource()
+    tracer_provider = TracerProvider(resource=resource)
+    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(f"{base}/v1/traces")))
+    meter_provider = build_meter_provider(
+        [PeriodicExportingMetricReader(OTLPMetricExporter(f"{base}/v1/metrics"))], resource
+    )
+    recorder = OtelRecorder(tracer_provider=tracer_provider, meter_provider=meter_provider)
+    return recorder, tracer_provider, meter_provider
 
 
 def build_resource() -> Resource:

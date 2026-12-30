@@ -40,6 +40,7 @@ class Settings:
     redis_url: str | None = field(default=None, repr=False)
     pending_call_ttl_seconds: int = 3600
     observability: str = "on"
+    otel_endpoint: str | None = None
     trace_hash_key: str | None = field(default=None, repr=False)
     conversation_idle_ttl_seconds: int = 86400
 
@@ -116,6 +117,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
             env.get("PENDING_CALL_TTL") or "1h", "PENDING_CALL_TTL"
         ),
         observability=observability,
+        otel_endpoint=env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or None,
         trace_hash_key=trace_hash_key,
         conversation_idle_ttl_seconds=_parse_duration(
             env.get("CONVERSATION_IDLE_TTL") or "24h", "CONVERSATION_IDLE_TTL"

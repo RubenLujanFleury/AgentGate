@@ -5,6 +5,7 @@ import logging
 import pytest
 
 from agentgate.observability import NoopRecorder, Recorder, Span, make_recorder
+from agentgate.observability.otel import OtelRecorder
 
 
 def test_noop_recorder_is_a_recorder() -> None:
@@ -53,7 +54,7 @@ def test_make_recorder_off_returns_the_noop_recorder(caplog: pytest.LogCaptureFi
     assert caplog.text == ""
 
 
-def test_make_recorder_on_warns_that_export_is_not_built_yet(
+def test_make_recorder_on_without_an_endpoint_warns_and_records_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING):
@@ -61,3 +62,18 @@ def test_make_recorder_on_warns_that_export_is_not_built_yet(
 
     assert isinstance(recorder, NoopRecorder)
     assert "OBSERVABILITY=on" in caplog.text
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" in caplog.text
+
+
+def test_make_recorder_on_with_an_endpoint_wires_the_otel_recorder(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        recorder = make_recorder("on", "http://127.0.0.1:1")
+
+    assert isinstance(recorder, OtelRecorder)
+    assert caplog.text == ""
+
+
+def test_make_recorder_off_with_an_endpoint_still_returns_the_noop_recorder() -> None:
+    assert isinstance(make_recorder("off", "http://127.0.0.1:1"), NoopRecorder)

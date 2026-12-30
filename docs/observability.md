@@ -94,12 +94,12 @@ Redis is part of the `observability` profile. Tool-pairing state and conversatio
 
 ## Trace store: Tempo and RustFS
 
-Traces are stored by Grafana Tempo in RustFS, an S3-compatible object store. Both are in the `observability` profile. Tempo runs in one of two modes, chosen by `TEMPO_MODE`:
+Traces are stored by Grafana Tempo in RustFS, an S3-compatible object store. Both are in the `observability` profile. Tempo runs in one of two modes, chosen by `TEMPO_MODE` (set in `.env` or the shell):
 
 - `monolithic` (default): one Tempo process. No Kafka.
 - `distributed`: one Tempo process per component, with Kafka as the write queue. Use it when one Tempo process is the bottleneck.
 
-Both modes read and write the same `tempo` bucket in RustFS, so blocks written in one mode stay readable in the other. Tempo's retention (`TRACE_RETENTION`, default `168h`) deletes old blocks from RustFS in both modes.
+Both modes read and write the same `tempo` bucket in RustFS, so blocks written in one mode stay readable in the other. Tempo's retention (`TRACE_RETENTION`, default `168h`) is set in both modes. In distributed mode the backend scheduler and worker apply it, and the worker must reach the scheduler for it to run. The delete itself is not tested yet (issue #54).
 
 One command per mode. Each starts the `observability` profile with that mode's Tempo:
 
@@ -135,7 +135,7 @@ TEMPO_MODE=distributed make observability-up
 | `amazon/aws-cli` | `2.44.10` | creates the `tempo` bucket once (`rustfs-init`) |
 | `apache/kafka` | `4.4.0` | distributed only |
 
-The Tempo configurations are `deploy/tempo/monolithic.yaml` and `deploy/tempo/distributed.yaml`. They follow Tempo 3.1.2's example configs. Tempo's `-config.expand-env` reads only plain `${NAME}`, so the RustFS keys and `TRACE_RETENTION` must be set in `.env` or the shell.
+The Tempo configurations are `deploy/tempo/monolithic.yaml` and `deploy/tempo/distributed.yaml`. They follow Tempo 3.1.2's example configs. Compose passes the RustFS keys and `TRACE_RETENTION` into each Tempo container, with defaults (`agentgate-rustfs` and `168h`), so nothing is required. To change them, set them in `.env`. Tempo's `-config.expand-env` reads only plain `${NAME}`, so the configs have no defaults of their own.
 
 RustFS credentials default to test values. Set `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY` in `.env` to replace them.
 

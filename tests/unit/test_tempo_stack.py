@@ -1,12 +1,17 @@
-"""Static checks on the Tempo stack: compose profiles, pinned images, and the two Tempo configs.
+"""Static checks on the Tempo stack: compose profiles, pinned images, the two Tempo configs, and
+the make target's TEMPO_MODE handling.
 
-The live round trip (write, read, restart, retention delete) is in tests/integration/test_tempo.py
-and runs only when TEMPO_URL is set.
+The live write-and-read round trip is in tests/integration/test_tempo.py and runs only when
+TEMPO_URL is set. Restart and retention-delete checks are not automated yet (retention is #54).
 """
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,3 +106,55 @@ def test_observability_profile_holds_rustfs_and_its_bucket_init() -> None:
     assert "rustfs" in observability
     assert "rustfs-init" in observability
     assert "rustfs/rustfs:" in observability["rustfs"]["image"]
+
+
+def test_worker_dials_the_scheduler_on_its_grpc_port() -> None:
+    # Tempo's scheduler serves gRPC on 9095 (the default grpc_listen_port). Port 3200 is HTTP, and
+    # a gRPC client that dials it fails with "http2: frame too large".
+    assert DISTRIBUTED["backend_worker"]["backend_scheduler_addr"] == "backend-scheduler:9095"
+
+
+def test_kafka_writes_its_logs_to_the_mounted_volume() -> None:
+    kafka = SERVICES["kafka"]
+    log_dirs = kafka["environment"]["KAFKA_LOG_DIRS"]
+    mounts = [volume.split(":")[1] for volume in kafka["volumes"]]
+    assert log_dirs in mounts, "KAFKA_LOG_DIRS must point at the kafka-data volume's mount path"
+
+
+def test_live_store_joins_a_seed_other_than_itself() -> None:
+    # A restarted live-store that only joins itself never rejoins the ring, so the distributor
+    # reports "InstancesCount <= 0" and writes fail until the whole stack restarts.
+    seeds = DISTRIBUTED["memberlist"]["join_members"]
+    assert any(not seed.startswith("live-store:") for seed in seeds), seeds
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize(
+    ("env_file_mode", "env_mode", "expected_profile"),
+    [
+        ("distributed", None, "tempo-distributed"),  # .env is honoured
+        ("distributed", "monolithic", "tempo-monolithic"),  # the shell wins over .env
+        (None, None, "tempo-monolithic"),  # neither set: monolithic default
+    ],
+)
+def test_make_observability_up_reads_tempo_mode_from_env_file(
+    tmp_path: Path, env_file_mode: str | None, env_mode: str | None, expected_profile: str
+) -> None:
+    # `make -n` prints the docker command without running it. The .env lives in tmp_path, so the
+    # real .env is never read.
+    shutil.copy(ROOT / "Makefile", tmp_path / "Makefile")
+    if env_file_mode is not None:
+        (tmp_path / ".env").write_text(f"TEMPO_MODE={env_file_mode}\n", encoding="utf8")
+    env = {k: v for k, v in os.environ.items() if k != "TEMPO_MODE"}
+    if env_mode is not None:
+        env["TEMPO_MODE"] = env_mode
+    result = subprocess.run(
+        ["make", "-n", "observability-up"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"--profile {expected_profile}" in result.stdout, result.stdout

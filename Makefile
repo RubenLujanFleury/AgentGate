@@ -1,7 +1,9 @@
 .PHONY: sync test lint typecheck imports check run docker-build observability-up
 
 # Tempo mode for observability-up: monolithic (one process, default) or distributed (adds Kafka).
-TEMPO_MODE ?= monolithic
+# Precedence: the shell environment, then TEMPO_MODE in .env, then monolithic.
+ENV_TEMPO_MODE := $(shell sed -n 's/^TEMPO_MODE=//p' .env 2>/dev/null | tr -d '"\r' | tail -n 1)
+TEMPO_MODE ?= $(if $(ENV_TEMPO_MODE),$(ENV_TEMPO_MODE),monolithic)
 
 sync:
 	uv sync

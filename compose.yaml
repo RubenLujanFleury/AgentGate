@@ -2,7 +2,7 @@
 # Services without a profile start with plain `docker compose up` (app and db today).
 #
 # Profile `observability`: the object store (RustFS) and its bucket init. Issue #52 adds the
-# Collector, #56 adds Prometheus, Grafana, and Redis.
+# Collector, Prometheus, and Grafana. Issue #56 adds Redis.
 # Tempo has two modes, each its own profile. Use the command for your mode from
 # docs/observability.md, or `make observability-up TEMPO_MODE=monolithic|distributed`:
 #   monolithic (default): --profile observability --profile tempo-monolithic
@@ -202,6 +202,7 @@ services:
     environment:
       CLUSTER_ID: "agentgate-tempo-0001"
       KAFKA_NODE_ID: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data  # the kafka-data volume; the default is /tmp/kafka-logs
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092

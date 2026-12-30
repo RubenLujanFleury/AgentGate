@@ -20,6 +20,9 @@ memberlist:
   bind_port: 7946
   join_members:
     - live-store:7946
+    # A second seed lets a restarted live-store rejoin the cluster. Joining only itself left it
+    # out of the ring, and the distributor then failed every write with "InstancesCount <= 0".
+    - distributor:7946
 
 querier:
   frontend_worker:
@@ -32,7 +35,7 @@ backend_scheduler:
         block_retention: ${TRACE_RETENTION}
 
 backend_worker:
-  backend_scheduler_addr: backend-scheduler:3200
+  backend_scheduler_addr: backend-scheduler:9095
   compaction:
     block_retention: ${TRACE_RETENTION}
   ring:

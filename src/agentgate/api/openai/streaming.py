@@ -91,15 +91,16 @@ async def chat_completion_sse(
     completion_id: str,
     model: str,
     include_usage: bool,
-    on_end: Callable[[int, Usage | None, bool, str | None], Awaitable[None]],
+    on_end: Callable[[int, Usage | None, bool, str | None, str | None], Awaitable[None]],
     is_disconnected: Callable[[], Awaitable[bool]],
 ) -> AsyncGenerator[str, None]:
     """Yield the response body. `head` holds the events the caller already read from `rest`.
 
     A clean stream ends with `[DONE]`. A failed one ends with an error object instead, and a
     cut one (client gone, or stalled) ends without a closing line.
-    `on_end` gets the status, the usage seen, whether the stream was cut short, and the outcome:
-    "error" when the client stalled, None otherwise. It runs
+    `on_end` gets the status, the usage seen, whether the stream was cut short, the outcome
+    ("error" when the client stalled, None otherwise), and the failure's error type when the
+    upstream or the writer failed ("BackendTimeout", "BackendError" or "internal"). It runs
     before the closing events are sent, because clients hang up as soon as they read `[DONE]`,
     and that can cancel this generator.
     """
@@ -125,6 +126,7 @@ async def chat_completion_sse(
     status = 200
     partial = False
     outcome: str | None = None
+    failure: str | None = None
     closing: list[str] = []
     try:
         # content is null for a tool-only reply, as in to_wire_response.
@@ -156,6 +158,7 @@ async def chat_completion_sse(
                     break
                 case ErrorEvent():
                     status, partial = 502, True
+                    failure = "BackendTimeout" if event.timeout else "BackendError"
                     if event.timeout:
                         # The status is already sent as 200, so the code is the only signal.
                         body = error_body(BACKEND_TIMEOUT_MESSAGE, "api_error", "backend_timeout")
@@ -172,12 +175,12 @@ async def chat_completion_sse(
         status, partial, outcome = CLIENT_CLOSED, True, "error"
         raise
     except Exception:
-        status, partial = 500, True
+        status, partial, failure = 500, True, "internal"
         raise
     finally:
         with anyio.CancelScope(shield=True):
             await rest.aclose()
-            await on_end(status, usage, partial, outcome)
+            await on_end(status, usage, partial, outcome, failure)
     for line in closing:
         yield line
 

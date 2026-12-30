@@ -14,7 +14,7 @@ from agentgate.api.app import create_app
 from agentgate.backends.fake import FakeBackend
 from agentgate.config import Settings
 from agentgate.core.errors import BackendError
-from agentgate.core.stream import FinishEvent, StreamEvent, TextDelta, UsageEvent
+from agentgate.core.stream import ErrorEvent, FinishEvent, StreamEvent, TextDelta, UsageEvent
 from agentgate.core.types import Message, Response, TextPart, Usage
 from agentgate.observability import AttributeValue, NoopRecorder
 from agentgate.observability.gateway_metrics import (
@@ -24,6 +24,8 @@ from agentgate.observability.gateway_metrics import (
     cost_usd,
     price_for,
 )
+
+UNKNOWN_MODEL = "unknown"
 
 MODEL = "claude-haiku-5-5"
 GATEWAY_KEY = "gw-test-key"
@@ -83,9 +85,20 @@ def _reply() -> Response:
     )
 
 
-def _client(backend: Any, recorder: FakeRecorder) -> TestClient:
+def _client(
+    backend: Any, recorder: FakeRecorder, raise_server_exceptions: bool = True
+) -> TestClient:
     app = create_app(SETTINGS, backend, served_models=(MODEL,), recorder=recorder)
-    return TestClient(app, headers=AUTH)
+    return TestClient(app, headers=AUTH, raise_server_exceptions=raise_server_exceptions)
+
+
+class CrashingBackend:
+    """Raises a non-BackendError: a bug, not an upstream failure."""
+
+    name = "crashing"
+
+    async def complete(self, request: Any) -> Response:
+        raise RuntimeError("boom")
 
 
 def test_successful_request_moves_request_and_token_counters() -> None:
@@ -116,12 +129,17 @@ def test_latency_and_overhead_histograms_record_one_observation_per_request() ->
     assert all(0 <= o <= t for o, t in zip(overhead, latency, strict=True))
 
 
-def test_cost_counter_moves_by_the_placeholder_price_which_is_zero() -> None:
+def test_cost_counter_moves_by_the_exact_cost_of_the_placeholder_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     recorder = FakeRecorder()
+    # $3 per million input, $15 per million output: 3 input and 2 output tokens cost 39e-6.
+    monkeypatch.setitem(PRICE_TABLE, PLACEHOLDER_MODEL, ModelPrice(3.0, 15.0))
 
     _client(FakeBackend(script=[_reply()]), recorder).post("/v1/chat/completions", json=BODY)
 
-    assert _total(recorder, "gateway.cost_usd", model=MODEL) == 0.0
+    costs = [value for metric, value, _ in recorder.counters if metric == "gateway.cost_usd"]
+    assert costs == [pytest.approx(39e-6)]
 
 
 def test_backend_error_counts_one_error_of_its_type() -> None:
@@ -134,6 +152,18 @@ def test_backend_error_counts_one_error_of_its_type() -> None:
     assert response.status_code == 502
     assert _total(recorder, "gateway.errors", **{"error.type": "BackendError"}) == 1
     assert _total(recorder, "gateway.requests", **{"http.status_code": 502}) == 1
+
+
+def test_model_label_keeps_served_names_and_bounds_unserved_ones() -> None:
+    recorder = FakeRecorder()
+    client = _client(FakeBackend(script=[_reply()]), recorder)
+
+    client.post("/v1/chat/completions", json={**BODY, "model": "random-zzz"})
+    client.post("/v1/chat/completions", json=BODY)
+
+    assert _total(recorder, "gateway.requests", model=UNKNOWN_MODEL) == 1
+    assert _total(recorder, "gateway.requests", model=MODEL) == 1
+    assert all(seen.get("model") != "random-zzz" for _, _, seen in recorder.counters)
 
 
 def test_unserved_model_counts_404_and_overhead_equals_latency() -> None:
@@ -169,6 +199,30 @@ def test_streamed_request_records_time_to_first_token_and_one_latency_observatio
     assert len(_observations(recorder, "gateway.request.duration_ms")) == 1
     assert _total(recorder, "gateway.requests", **{"http.status_code": 200}) == 1
     assert _total(recorder, "gateway.tokens", **{"token.direction": "output"}) == 2
+
+
+def test_stream_that_fails_after_its_first_chunk_counts_one_error() -> None:
+    recorder = FakeRecorder()
+    stream: list[StreamEvent] = [TextDelta(text="hel"), ErrorEvent(message="upstream died")]
+
+    response = _client(FakeBackend(streams=[stream]), recorder).post(
+        "/v1/chat/completions", json=STREAM_BODY
+    )
+
+    assert response.status_code == 200
+    assert _total(recorder, "gateway.errors", **{"error.type": "BackendError"}) == 1
+
+
+def test_unexpected_exception_returns_500_and_counts_an_internal_error() -> None:
+    recorder = FakeRecorder()
+
+    response = _client(CrashingBackend(), recorder, raise_server_exceptions=False).post(
+        "/v1/chat/completions", json=BODY
+    )
+
+    assert response.status_code == 500
+    assert _total(recorder, "gateway.errors", **{"error.type": "internal"}) == 1
+    assert _total(recorder, "gateway.requests", **{"http.status_code": 500}) == 1
 
 
 def test_non_streamed_request_records_no_time_to_first_token() -> None:

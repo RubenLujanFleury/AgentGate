@@ -24,6 +24,10 @@ class ModelPrice:
     output_per_million_usd: float
 
 
+# Metric label for a client-sent model name this gateway does not serve. Raw names would let
+# a key holder create unlimited metric series.
+UNKNOWN_MODEL = "unknown"
+
 PLACEHOLDER_MODEL = "placeholder"
 # ponytail: one placeholder entry with zero rates, used for every model, until the model
 # registry (with prices) is built. Until then gateway.cost_usd always adds 0.

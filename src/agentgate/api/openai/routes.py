@@ -23,7 +23,7 @@ from agentgate.core.errors import BackendError, BackendTimeout, ModelUnavailable
 from agentgate.core.stream import ErrorEvent, StreamEvent, TextDelta, ToolCallStart, UsageEvent
 from agentgate.core.types import Request, Response, Usage
 from agentgate.observability import Recorder
-from agentgate.observability.gateway_metrics import RequestSample, record_request
+from agentgate.observability.gateway_metrics import UNKNOWN_MODEL, RequestSample, record_request
 from agentgate.resilience.retry import Attempts
 from agentgate.storage.ledger import Ledger, LedgerRow
 
@@ -74,6 +74,7 @@ def openai_router(
             served_model: str | None,
             partial: bool,
             outcome: str | None = None,
+            failure: str | None = None,
         ) -> None:
             answered_by = backends[attempts.index]
             total = _sum_usage(failed_usage, usage)
@@ -81,7 +82,7 @@ def openai_router(
             record_request(
                 recorder,
                 RequestSample(
-                    model=body.model,
+                    model=body.model if body.model in served_models else UNKNOWN_MODEL,
                     status=status,
                     latency_ms=latency_ms,
                     overhead_ms=(
@@ -92,7 +93,9 @@ def openai_router(
                     ttft_ms=first_token_ms,
                     input_tokens=total.prompt_tokens if total else None,
                     output_tokens=total.completion_tokens if total else None,
-                    error_type=outcome if outcome is not None else error_type,
+                    error_type=(
+                        outcome if outcome is not None else (failure or error_type)
+                    ),
                 ),
             )
             await ledger.record(
@@ -156,11 +159,15 @@ def openai_router(
             return events, head
 
         async def record_stream(
-            status: int, usage: Usage | None, partial: bool, outcome: str | None
+            status: int,
+            usage: Usage | None,
+            partial: bool,
+            outcome: str | None,
+            failure: str | None,
         ) -> None:
             # The client already has its answer, so a ledger outage must not cut the stream.
             try:
-                await record(status, usage, body.model, partial, outcome)
+                await record(status, usage, body.model, partial, outcome, failure)
             except Exception:
                 logger.exception("ledger write failed for stream request_id=%s", request_id)
 
@@ -207,6 +214,10 @@ def openai_router(
             raise
         except BackendError as exc:
             status, error_type = backend_status(exc), type(exc).__name__
+            raise
+        except Exception:
+            # A bug, not an upstream failure. Counted so the error rate does not miss it.
+            status, error_type = 500, "internal"
             raise
         finally:
             # An open stream writes its own row when it ends.

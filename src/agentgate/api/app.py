@@ -59,6 +59,7 @@ def create_app(
             served_models,
             settings.gateway_api_key,
             ledger if ledger is not None else InMemoryLedger(),
+            recorder if recorder is not None else NoopRecorder(),
         )
     )
     install_openai_error_handlers(app)

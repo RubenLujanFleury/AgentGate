@@ -107,8 +107,16 @@ class _RequestIdMiddleware:
 
         # One span per request. It stays open until the response body ends, so a stream's
         # span is its child and the request span covers the stream's lifetime too.
+        # A W3C traceparent header continues the caller's trace. A missing or malformed one starts
+        # a new trace. The recorder decides what the header means.
+        traceparent = next(
+            (value.decode("latin-1") for name, value in scope["headers"] if name == b"traceparent"),
+            None,
+        )
         with self._recorder.span(
-            "request", {"request.id": rid, "http.request.method": scope["method"]}
+            "request",
+            {"request.id": rid, "http.request.method": scope["method"]},
+            traceparent=traceparent,
         ) as span:
             # The chat route sets conversation.id on this span.
             scope["state"]["request_span"] = span

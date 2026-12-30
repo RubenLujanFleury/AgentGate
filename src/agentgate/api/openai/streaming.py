@@ -9,8 +9,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import ExitStack, suppress
 
 import anyio
 from starlette.responses import StreamingResponse
@@ -28,6 +28,7 @@ from agentgate.core.stream import (
     UsageEvent,
 )
 from agentgate.core.types import FinishReason, Usage
+from agentgate.observability.recorder import AttributeValue, NoopRecorder, Recorder
 
 logger = logging.getLogger("agentgate.stream")
 
@@ -93,8 +94,13 @@ async def chat_completion_sse(
     include_usage: bool,
     on_end: Callable[[int, Usage | None, bool, str | None], Awaitable[None]],
     is_disconnected: Callable[[], Awaitable[bool]],
+    recorder: Recorder | None = None,
+    span_attributes: Mapping[str, AttributeValue] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Yield the response body. `head` holds the events the caller already read from `rest`.
+
+    The "stream" span opens on the first read and ends when this generator finishes, so it
+    covers the whole stream. It records usage, finish reason, and whether the stream was cut.
 
     A clean stream ends with `[DONE]`. A failed one ends with an error object instead, and a
     cut one (client gone, or stalled) ends without a closing line.
@@ -125,7 +131,10 @@ async def chat_completion_sse(
     status = 200
     partial = False
     outcome: str | None = None
+    finish_reason: FinishReason | None = None
     closing: list[str] = []
+    spans = ExitStack()
+    stream_span = spans.enter_context((recorder or NoopRecorder()).span("stream", span_attributes))
     try:
         # content is null for a tool-only reply, as in to_wire_response.
         content = None if isinstance(opening, ToolCallStart) else ""
@@ -148,6 +157,7 @@ async def chat_completion_sse(
                 case UsageEvent():
                     usage = event.usage
                 case FinishEvent():
+                    finish_reason = event.finish_reason
                     closing.append(chunk({}, event.finish_reason))
                     if include_usage and usage is not None:
                         totals = to_wire_usage(usage).model_dump()
@@ -175,9 +185,19 @@ async def chat_completion_sse(
         status, partial = 500, True
         raise
     finally:
-        with anyio.CancelScope(shield=True):
-            await rest.aclose()
-            await on_end(status, usage, partial, outcome)
+        try:
+            with anyio.CancelScope(shield=True):
+                await rest.aclose()
+                if usage is not None:
+                    stream_span.set_attribute("gen_ai.usage.input_tokens", usage.prompt_tokens)
+                    stream_span.set_attribute("gen_ai.usage.output_tokens", usage.completion_tokens)
+                if finish_reason is not None:
+                    stream_span.set_attribute("gen_ai.response.finish_reason", finish_reason)
+                stream_span.set_attribute("stream.status", status)
+                stream_span.set_attribute("stream.cut", partial)
+                await on_end(status, usage, partial, outcome)
+        finally:
+            spans.close()
     for line in closing:
         yield line
 

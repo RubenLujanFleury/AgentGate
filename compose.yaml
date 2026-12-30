@@ -1,10 +1,16 @@
 # Compose profiles. A service with `profiles: [name]` starts only with `--profile name`.
 # Services without a profile start with plain `docker compose up` (app and db today).
 #
-# Profile `observability`: OpenTelemetry Collector, Prometheus, Grafana, Redis (issue #52).
-# Tempo and the object store come with issue #53; the Collector's trace exporter points at Tempo.
-# Start with: docker compose --profile observability up -d
+# Profile `observability`: OpenTelemetry Collector, Prometheus, Grafana, Redis (issue #52),
+# and the object store (RustFS) with its bucket init. Redis is issue #56.
+# Tempo has two modes, each its own profile. Use the command for your mode from
+# docs/observability.md, or `make observability-up TEMPO_MODE=monolithic|distributed`:
+#   monolithic (default): --profile observability --profile tempo-monolithic
+#   distributed:          --profile observability --profile tempo-distributed (adds Kafka)
 # Set OBSERVABILITY=off in .env to run without it. See docs/observability.md.
+#
+# Versions are pinned. Each tag was checked on Docker Hub. Tempo 3.1.2 config keys were checked
+# against its v3.1.2 example configs (deploy/tempo/*.yaml). Upgrades are separate PRs.
 services:
   app:
     build: .
@@ -46,7 +52,7 @@ services:
     profiles: ["observability"]
     command: ["--config=/etc/otelcol/config.yaml"]
     environment:
-      # Collector config expands ${VAR} only, so the default is set here. PR #69 sets it by TEMPO_MODE.
+      # Collector config expands ${VAR} only, so the default is set here. `make observability-up` sets it by TEMPO_MODE.
       TEMPO_OTLP_ENDPOINT: ${TEMPO_OTLP_ENDPOINT:-tempo:4318}
     volumes:
       - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
@@ -73,7 +79,7 @@ services:
     profiles: ["observability"]
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      # Provisioning expands ${VAR} only, so the default is set here. PR #69 sets it by TEMPO_MODE.
+      # Provisioning expands ${VAR} only, so the default is set here. `make observability-up` sets it by TEMPO_MODE.
       TEMPO_QUERY_URL: ${TEMPO_QUERY_URL:-http://tempo:3200}
     volumes:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -91,6 +97,182 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     volumes:
       - redis-data:/data
+  # Object store for Tempo blocks. S3 API on 9000 inside the network; not published to the host.
+  # The credentials default to test values. Set RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in .env
+  # to replace them. Tempo reads the same variables (RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY).
+  rustfs:
+    image: rustfs/rustfs:1.1.0
+    profiles: ["observability"]
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-agentgate-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-agentgate-rustfs-secret}
+    volumes:
+      - rustfs-data:/data
+    restart: unless-stopped
+
+  # Creates the `tempo` bucket once RustFS answers. Tempo does not create its bucket.
+  rustfs-init:
+    image: amazon/aws-cli:2.44.10
+    profiles: ["observability"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket tempo 2>/dev/null \
+          || aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket tempo 2>/dev/null; do
+          echo "waiting for rustfs"; sleep 2
+        done
+        echo "bucket tempo ready"
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-agentgate-rustfs}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-agentgate-rustfs-secret}
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on:
+      - rustfs
+
+  # Tempo addresses for consumers (Grafana's Tempo datasource and the Collector's trace exporter).
+  # `make observability-up` sets TEMPO_QUERY_URL and TEMPO_OTLP_ENDPOINT per mode: monolithic
+  # tempo:3200 and tempo:4318, distributed query-frontend:3200 and distributor:4318. The consumers
+  # use ${TEMPO_QUERY_URL:-http://tempo:3200} and ${TEMPO_OTLP_ENDPOINT:-tempo:4318}.
+
+  # Monolithic Tempo: one process, `-target=all`, no Kafka. OTLP on 127.0.0.1:4318, query on 3200.
+  tempo:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-monolithic"]
+    command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-agentgate-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-agentgate-rustfs-secret}
+      TRACE_RETENTION: ${TRACE_RETENTION:-168h}
+    volumes:
+      - ./deploy/tempo/monolithic.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:3200:3200"
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Distributed Tempo: one process per component, Kafka as the write queue. Same bucket as
+  # monolithic mode. Distributor OTLP on 127.0.0.1:4318, query-frontend on 3200.
+  distributor:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=distributor", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: &tempo-distributed-env
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-agentgate-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-agentgate-rustfs-secret}
+      TRACE_RETENTION: ${TRACE_RETENTION:-168h}
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+    depends_on:
+      kafka:
+        condition: service_started
+      rustfs-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  live-store:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=live-store", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    hostname: live-store-0  # the instance ID must end in -<number>; the service name stays live-store
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+      - live-store-data:/var/tempo
+    depends_on:
+      - distributor
+    restart: unless-stopped
+
+  block-builder:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=block-builder", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    hostname: block-builder-0
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+      - block-builder-data:/var/tempo
+    depends_on:
+      - distributor
+    restart: unless-stopped
+
+  backend-scheduler:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=backend-scheduler", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  backend-worker:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=backend-worker", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    hostname: backend-worker-0
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+    depends_on:
+      - backend-scheduler
+    restart: unless-stopped
+
+  querier:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=querier", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+    depends_on:
+      - query-frontend
+    restart: unless-stopped
+
+  query-frontend:
+    image: grafana/tempo:3.1.2
+    profiles: ["tempo-distributed"]
+    command: ["-target=query-frontend", "-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment: *tempo-distributed-env
+    volumes:
+      - ./deploy/tempo/distributed.yaml:/etc/tempo/tempo.yaml:ro
+    ports:
+      - "127.0.0.1:3200:3200"
+    depends_on:
+      - distributor
+    restart: unless-stopped
+
+  # Single-node Kafka in KRaft mode. Tempo distributed mode writes traces here.
+  kafka:
+    image: apache/kafka:4.4.0
+    profiles: ["tempo-distributed"]
+    environment:
+      CLUSTER_ID: "agentgate-tempo-0001"
+      KAFKA_NODE_ID: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data  # the kafka-data volume; the default is /tmp/kafka-logs
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    restart: unless-stopped
 
 volumes:
   pgdata:
@@ -98,3 +280,8 @@ volumes:
   prometheus-data:
   grafana-data:
   redis-data:
+  rustfs-data:
+  tempo-data:
+  live-store-data:
+  block-builder-data:
+  kafka-data:

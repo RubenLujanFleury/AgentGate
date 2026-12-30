@@ -14,11 +14,17 @@ from opentelemetry.metrics import Counter, Histogram, MeterProvider
 from opentelemetry.sdk.metrics import MeterProvider as SdkMeterProvider
 from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetricReader
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from agentgate.observability.gateway_metrics import LATENCY, TIME_TO_FIRST_TOKEN
 from agentgate.observability.recorder import AttributeValue, Span
+
+DEFAULT_SERVICE_NAME = "agentgate"
+_PROPAGATOR = TraceContextTextMapPropagator()
+
 
 # Explicit bucket bounds in ms. The SDK default stops at 10 s, so slow LLM requests would all
 # land in +Inf and the p95 panels would cap at 10 s.
@@ -56,6 +62,18 @@ def otlp_recorder(endpoint: str) -> tuple["OtelRecorder", TracerProvider, SdkMet
     return recorder, tracer_provider, meter_provider
 
 
+def build_resource() -> Resource:
+    """Resource for traces and metrics.
+
+    service.name precedence: OTEL_SERVICE_NAME, then service.name in OTEL_RESOURCE_ATTRIBUTES,
+    then agentgate. Explicit attributes beat detected ones inside the SDK, so the detected
+    values are passed on top of the default.
+    """
+    return Resource.create(
+        {"service.name": DEFAULT_SERVICE_NAME, **OTELResourceDetector().detect().attributes}
+    )
+
+
 class _OtelSpan:
     def __init__(self, span: trace.Span) -> None:
         self._span = span
@@ -83,9 +101,17 @@ class OtelRecorder:
 
     @contextmanager
     def span(
-        self, name: str, attributes: Mapping[str, AttributeValue] | None = None
+        self,
+        name: str,
+        attributes: Mapping[str, AttributeValue] | None = None,
+        *,
+        traceparent: str | None = None,
     ) -> Iterator[Span]:
-        with self._tracer.start_as_current_span(name, attributes=dict(attributes or {})) as span:
+        # An invalid header extracts to no parent, so the span starts a new trace.
+        context = _PROPAGATOR.extract({"traceparent": traceparent}) if traceparent else None
+        with self._tracer.start_as_current_span(
+            name, context=context, attributes=dict(attributes or {})
+        ) as span:
             yield _OtelSpan(span)
 
     def counter_add(

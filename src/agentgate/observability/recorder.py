@@ -18,7 +18,11 @@ class Span(Protocol):
 
 class Recorder(Protocol):
     def span(
-        self, name: str, attributes: Mapping[str, AttributeValue] | None = None
+        self,
+        name: str,
+        attributes: Mapping[str, AttributeValue] | None = None,
+        *,
+        traceparent: str | None = None,
     ) -> AbstractContextManager[Span]: ...
 
     def counter_add(
@@ -38,7 +42,11 @@ class NoopSpan:
 class NoopRecorder:
     @contextmanager
     def span(
-        self, name: str, attributes: Mapping[str, AttributeValue] | None = None
+        self,
+        name: str,
+        attributes: Mapping[str, AttributeValue] | None = None,
+        *,
+        traceparent: str | None = None,
     ) -> Iterator[Span]:
         yield NoopSpan()
 

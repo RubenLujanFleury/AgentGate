@@ -48,8 +48,14 @@ class FakeRecorder:
         self.counters: list[tuple[str, float, dict[str, AttributeValue]]] = []
         self.histograms: list[tuple[str, float, dict[str, AttributeValue]]] = []
 
-    def span(self, name: str, attributes: Mapping[str, AttributeValue] | None = None) -> Any:
-        return NoopRecorder().span(name, attributes)
+    def span(
+        self,
+        name: str,
+        attributes: Mapping[str, AttributeValue] | None = None,
+        *,
+        traceparent: str | None = None,
+    ) -> Any:
+        return NoopRecorder().span(name, attributes, traceparent=traceparent)
 
     def counter_add(
         self, name: str, value: float = 1, attributes: Mapping[str, AttributeValue] | None = None

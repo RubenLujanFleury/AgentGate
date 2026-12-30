@@ -11,7 +11,7 @@ receivers:
 
 exporters:
   otlp_http/tempo:
-    endpoint: http://tempo:4318
+    endpoint: http://${TEMPO_OTLP_ENDPOINT}  # host:port from compose.yaml (default tempo:4318)
     tls:
       insecure: true
   prometheus_remote_write:

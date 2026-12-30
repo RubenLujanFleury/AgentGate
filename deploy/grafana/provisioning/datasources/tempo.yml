@@ -4,7 +4,7 @@ datasources:
     uid: tempo
     type: tempo
     access: proxy
-    url: http://tempo:3200
+    url: ${TEMPO_QUERY_URL}  # set by compose.yaml (default http://tempo:3200)
     jsonData:
       tracesToMetrics:
         datasourceUid: prometheus

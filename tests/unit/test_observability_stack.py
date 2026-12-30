@@ -64,6 +64,17 @@ def test_collector_receives_otlp_and_sends_metrics_by_remote_write() -> None:
     assert pipelines["metrics"]["exporters"] == ["prometheus_remote_write"]
     assert pipelines["traces"]["exporters"] == ["otlp_http/tempo"]
     assert "otlp_http/tempo" in config["exporters"]
+    # The Collector expands ${VAR} but not ${VAR:-default}; the default lives in compose.yaml.
+    # The variable is host:port (no scheme), so the scheme is added here.
+    endpoint = config["exporters"]["otlp_http/tempo"]["endpoint"]
+    assert endpoint == "http://${TEMPO_OTLP_ENDPOINT}"
+
+
+def test_collector_and_grafana_read_the_tempo_addresses_with_monolithic_defaults() -> None:
+    collector_env = SERVICES["otel-collector"]["environment"]
+    assert collector_env["TEMPO_OTLP_ENDPOINT"] == "${TEMPO_OTLP_ENDPOINT:-tempo:4318}"
+    grafana_env = SERVICES["grafana"]["environment"]
+    assert grafana_env["TEMPO_QUERY_URL"] == "${TEMPO_QUERY_URL:-http://tempo:3200}"
 
 
 def test_collector_and_grafana_mount_their_config_from_the_repo() -> None:
@@ -96,7 +107,8 @@ def test_grafana_provisions_a_tempo_datasource_on_the_compose_network() -> None:
     assert source["name"] == "Tempo"
     assert source["uid"] == "tempo"
     assert source["type"] == "tempo"
-    assert source["url"] == "http://tempo:3200"
+    # Grafana expands ${VAR} but not ${VAR:-default}; the default lives in compose.yaml.
+    assert source["url"] == "${TEMPO_QUERY_URL}"
     assert source["jsonData"]["tracesToMetrics"]["datasourceUid"] == "prometheus"
 
 

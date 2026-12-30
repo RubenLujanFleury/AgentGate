@@ -45,6 +45,9 @@ services:
     image: otel/opentelemetry-collector-contrib:0.167.0
     profiles: ["observability"]
     command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      # Collector config expands ${VAR} only, so the default is set here. PR #69 sets it by TEMPO_MODE.
+      TEMPO_OTLP_ENDPOINT: ${TEMPO_OTLP_ENDPOINT:-tempo:4318}
     volumes:
       - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on:
@@ -70,6 +73,8 @@ services:
     profiles: ["observability"]
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Provisioning expands ${VAR} only, so the default is set here. PR #69 sets it by TEMPO_MODE.
+      TEMPO_QUERY_URL: ${TEMPO_QUERY_URL:-http://tempo:3200}
     volumes:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
